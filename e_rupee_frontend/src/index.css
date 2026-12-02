@@ -2054,6 +2054,27 @@ td.muted {
   color: #7a5f0e;
 }
 
+.p-offline-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: rgba(201, 162, 39, 0.16);
+  border: 1px solid rgba(201, 162, 39, 0.45);
+  color: var(--gold-soft);
+  font-size: 13px;
+}
+
+.p-offline-note .icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+[data-theme="light"] .p-offline-note {
+  color: #7a5f0e;
+}
+
 /* Banners sit directly on the dark page here, so give them a light surface */
 .phone-app > .result-banner {
   margin-top: 0;

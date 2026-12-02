@@ -63,7 +63,9 @@ Each phone gets its own wallet and pays the other by QR code with no network.
 3. **Set up while online.** Create a wallet on each phone (e.g. *Alice*, *Bob*).
    On Alice's phone tap **₹1,000** to load offline coins.
 4. **Go offline.** Turn on airplane mode on both phones and keep the page open.
-   Don't reload the page while offline.
+   Don't reload the page while offline: it can't load again without a network.
+   The wallet guards against this. It asks before a reload or leaving the
+   page, keeps the screen awake, and shows a reminder.
 5. **Pay.**
    - Bob taps **Receive**.
    - Alice taps **Pay** and scans Bob's code, picks **₹200**, then taps **Show

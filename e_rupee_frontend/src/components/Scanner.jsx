@@ -23,7 +23,7 @@ function decodeFrom(source, width, height, canvas, maxSide) {
  *   3. pasting the code as text (laptops, or when cameras won't cooperate).
  * Multi-part payments are collected frame by frame, in any order.
  */
-export default function Scanner({ title, hint, onResult, onClose }) {
+export default function Scanner({ title, hint, onResult, onClose, offline = false }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
   const collectorRef = useRef(createFrameCollector());
@@ -145,6 +145,12 @@ export default function Scanner({ title, hint, onResult, onClose }) {
           Take a photo instead
           <input type="file" accept="image/*" capture="environment" onChange={handlePhoto} />
         </label>
+        {offline && (
+          <p className="scanner-hint">
+            You're offline: prefer the live camera. Opening the camera app makes some phones reload this
+            page, which can't load again until you're back online.
+          </p>
+        )}
         <details className="scanner-paste">
           <summary>Paste a code</summary>
           <textarea

@@ -67,6 +67,46 @@ function useOnline() {
   return online;
 }
 
+/*
+ * While offline the page can't be fetched again, so guard against losing it:
+ *  - ask before a reload / leaving the page (browsers show "Leave site?"),
+ *  - keep the screen awake, because a locked or backgrounded phone may
+ *    discard the tab and reload it later.
+ * Phone browsers can't warn when the OS itself kills a background tab;
+ * the wake lock and the on-screen reminder cover that case.
+ */
+function useOfflineGuard(active) {
+  useEffect(() => {
+    if (!active) return undefined;
+    const warn = (e) => {
+      e.preventDefault();
+      e.returnValue = ""; // older browsers need this to show the prompt
+    };
+    window.addEventListener("beforeunload", warn);
+
+    let lock = null;
+    let released = false;
+    const acquire = async () => {
+      try {
+        if (!released && document.visibilityState === "visible" && navigator.wakeLock) {
+          lock = await navigator.wakeLock.request("screen");
+        }
+      } catch {
+        /* not supported or not allowed: the reminder still shows */
+      }
+    };
+    acquire();
+    // The browser drops the lock when the page is hidden; take it back on return
+    document.addEventListener("visibilitychange", acquire);
+    return () => {
+      released = true;
+      window.removeEventListener("beforeunload", warn);
+      document.removeEventListener("visibilitychange", acquire);
+      lock?.release().catch(() => {});
+    };
+  }, [active]);
+}
+
 function useQrImages(texts) {
   const [images, setImages] = useState([]);
   const key = texts.join("\n");
@@ -153,6 +193,9 @@ export default function PhoneApp() {
       /* offline: keep the last known balance */
     }
   }, [wallet, setAccount]);
+
+  // Offline with a wallet on this phone: warn before reloading, keep screen on
+  useOfflineGuard(!online && !!wallet);
 
   // While online: cache RBI's issuer key and refresh the balance
   useEffect(() => {
@@ -342,6 +385,7 @@ export default function PhoneApp() {
         hint="Ask them to tap Receive and show you their code."
         onResult={onReceiverScanned}
         onClose={() => setScreen("home")}
+        offline={!online}
       />
     );
   }
@@ -353,6 +397,7 @@ export default function PhoneApp() {
         hint="Point the camera at the payer's QR. Multi-part codes fill in as they cycle."
         onResult={onPaymentScanned}
         onClose={() => setScreen("receive")}
+        offline={!online}
       />
     );
   }
@@ -367,6 +412,16 @@ export default function PhoneApp() {
         </div>
         <NetPill online={online} />
       </header>
+
+      {!online && (
+        <div className="p-offline-note" role="status">
+          <Icon name="plane" size={14} />
+          <span>
+            <strong>Offline:</strong> pay and receive work. Don't reload or leave this page until you're back
+            online.
+          </span>
+        </div>
+      )}
 
       {account?.frozen && (
         <div className="result-banner error">
