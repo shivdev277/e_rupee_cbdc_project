@@ -34,7 +34,6 @@ never touches the API server's ledger.
 import sys
 import os
 import hashlib
-import json
 import secrets
 import tempfile
 
@@ -271,7 +270,8 @@ def test_signatures_use_sha256():
     a_priv, a_pub, a_addr = generate_wallet()
     tx = create_transaction(a_addr, "receiver", 1, 0)
     sig = bytes.fromhex(sign_transaction(tx, a_priv))
-    sha256_digest = hashlib.sha256(json.dumps(tx, sort_keys=True).encode()).digest()
+    canonical = f"e-rupee/tx/v1|{a_addr}|receiver|1|0|{tx['timestamp']}"
+    sha256_digest = hashlib.sha256(canonical.encode()).digest()
 
     assert load_public_key(a_pub).verify_digest(sig, sha256_digest)
     assert verify_transaction(tx, sig.hex(), a_pub)

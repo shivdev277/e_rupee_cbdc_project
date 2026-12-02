@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { api, senderPayload } from "../api";
+import { api } from "../api";
+import { buildSubmission, createTransaction } from "../crypto/wallet";
 import Pipeline from "./Pipeline";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
@@ -25,15 +26,19 @@ export default function SendTab({ wallets, onDisclosureCreated, onBalancesChange
     setPipeline({ sign: "active" });
 
     try {
+      // Signing and proving happen right here in the browser: the private
+      // key is never sent anywhere. Only the nonce is fetched first.
+      const { status: infoStatus, data: info } = await api.getWallet(sender.address);
+      if (infoStatus !== 200) throw new Error("unknown wallet");
+      const tx = createTransaction(sender.address, receiverAddr, Number(amount), info.next_nonce);
       await sleep(500);
       setPipeline({ sign: "done", prove: "active" });
 
+      const body = buildSubmission(tx, sender.private_key, sender.public_key);
       await sleep(500);
       setPipeline({ sign: "done", prove: "done", verify: "active" });
 
-      const { data } = await api.sendTransaction(
-        senderPayload(sender, receiverAddr, Number(amount))
-      );
+      const { data } = await api.submitTransaction(body);
 
       await sleep(400);
 
@@ -79,8 +84,9 @@ export default function SendTab({ wallets, onDisclosureCreated, onBalancesChange
         title="Send e-Rupees"
         lede="Every transfer is signed, proven and verified before the ledger records anything."
       >
-        Watch the pipeline below: signature (who sent it), zero-knowledge proof
-        (ownership without revealing the secret), then the ledger's checks.
+        Watch the pipeline below: this browser signs the payment and builds the
+        zero-knowledge proof, then the ledger runs its checks. Only the signature
+        and proof travel over the network, never the private key.
       </PageHeader>
 
       <div className="card">

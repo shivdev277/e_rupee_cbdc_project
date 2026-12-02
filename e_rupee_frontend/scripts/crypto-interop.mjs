@@ -1,9 +1,12 @@
 /*
- * Test helper: runs the browser's offline code (src/offline/cash.js) under
- * Node so tests/test_offline_interop.py can check it agrees with Python.
+ * Test helper: runs the browser's crypto code (src/crypto/*, src/offline/*)
+ * under Node so tests/test_*_interop.py can check it agrees with Python.
  * Reads one JSON command on stdin, writes one JSON result on stdout.
  */
 import * as cash from "../src/offline/cash.js";
+import * as wallet from "../src/crypto/wallet.js";
+import { buildAttack } from "../src/crypto/attacks.js";
+import { reconstructSecret, splitSecret } from "../src/crypto/shamir.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 const input = JSON.parse(await new Promise((resolve) => {
@@ -48,6 +51,17 @@ const commands = {
   split({ amount, denominations }) {
     return cash.splitIntoDenominations(amount, denominations);
   },
+  // online wallet
+  wallet: () => wallet.generateWallet(),
+  submission({ w, receiver, amount, nonce, timestamp }) {
+    const tx = wallet.createTransaction(w.address, receiver, amount, nonce, timestamp);
+    return wallet.buildSubmission(tx, w.private_key, w.public_key);
+  },
+  attack({ name, w, receiver, amount, nonce, balance }) {
+    return buildAttack(name, { victim: w, receiverAddress: receiver, amount, nonce, balance });
+  },
+  shamir_split: ({ private_key, threshold, total }) => splitSecret(private_key, threshold, total),
+  shamir_reconstruct: ({ shares }) => reconstructSecret(shares),
 };
 
 process.stdout.write(JSON.stringify(commands[input.cmd](input)));

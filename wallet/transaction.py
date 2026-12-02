@@ -31,10 +31,12 @@ This directly defends against:
 """
 
 import hashlib
-import json
+import json  # used by the demo below
 import time
 
 from key_generation import load_private_key, load_public_key
+
+_DOMAIN = "e-rupee/tx/v1"
 
 
 def create_transaction(sender_address, receiver_address, amount, nonce):
@@ -58,7 +60,7 @@ def create_transaction(sender_address, receiver_address, amount, nonce):
         "receiver": receiver_address,
         "amount": amount,
         "nonce": nonce,
-        "timestamp": time.time(),
+        "timestamp": int(time.time()),
     }
 
 
@@ -66,12 +68,15 @@ def transaction_digest(transaction):
     """
     The raw 32-byte SHA-256 digest of the transaction.
 
-    IMPORTANT: json.dumps with sort_keys=True ensures the SAME
-    transaction always produces the SAME bytes, regardless of the
-    order fields were added in -- this consistency is essential,
-    otherwise signatures would randomly fail to verify.
+    The transaction is serialised as one fixed-order, pipe-joined string of
+    plain text and integers. The browser wallet signs transactions too
+    (src/crypto/wallet.js), so both languages must produce EXACTLY the same
+    bytes -- a fixed format avoids differences in how Python and JavaScript
+    print JSON and floating-point numbers. If even one character differed,
+    every signature would fail to verify.
     """
-    tx_string = json.dumps(transaction, sort_keys=True)
+    t = transaction
+    tx_string = f"{_DOMAIN}|{t['sender']}|{t['receiver']}|{t['amount']}|{t['nonce']}|{t['timestamp']}"
     return hashlib.sha256(tx_string.encode()).digest()
 
 

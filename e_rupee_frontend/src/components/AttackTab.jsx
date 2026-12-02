@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { api, senderPayload } from "../api";
+import { api } from "../api";
+import { buildAttack } from "../crypto/attacks";
 import Pipeline from "./Pipeline";
 import { Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
@@ -67,23 +68,41 @@ export default function AttackTab({ wallets, onBalancesChanged }) {
     setResult(null);
     setPipeline({ sign: "active" });
 
-    const payload = senderPayload(sender, receiverAddr, Number(amount));
-
     try {
+      const { status: infoStatus, data: info } = await api.getWallet(sender.address);
+      if (infoStatus !== 200) throw new Error("unknown wallet");
+      // The attacker builds the malicious request(s) in the browser...
+      const bodies = buildAttack(attackId, {
+        victim: sender,
+        receiverAddress: receiverAddr,
+        amount: Number(amount),
+        nonce: info.next_nonce,
+        balance: info.balance,
+      });
       await sleep(450);
       setPipeline({ sign: "done", prove: "active" });
 
       await sleep(450);
       setPipeline({ sign: "done", prove: "done", verify: "active" });
 
-      const { status, data } = await api.attack(attackId, payload);
+      // ...and submits them to the ledger's normal endpoint, in order.
+      const responses = [];
+      for (const body of bodies) responses.push(await api.submitTransaction(body));
+      const { status, data: last } = responses[responses.length - 1];
       if (status === 400) {
         // bad input (e.g. a fractional amount): not an attack result at all
         setPipeline({});
         setResult(null);
-        toast(data.reason, "error");
+        toast(last.reason, "error");
         return;
       }
+      const data = {
+        ...last,
+        attack: attackId,
+        balance: info.balance,
+        first_attempt: responses.length > 1 ? responses[0].data : undefined,
+        second_attempt: responses.length > 1 ? last : undefined,
+      };
 
       await sleep(400);
 
@@ -123,9 +142,9 @@ export default function AttackTab({ wallets, onBalancesChanged }) {
         title="Attack Demo"
         lede="Seven real attacks against the live backend. Every one should stop at Ledger Verify."
       >
-        Nothing here is simulated in the browser: each button calls a backend
-        endpoint that performs the attack against the real signing, proof and
-        ledger code.
+        Each button builds the malicious request in this browser, the way an
+        outside attacker would, and sends it to the ledger's normal payment
+        endpoint. The server has no attack mode: it just runs its real checks.
       </PageHeader>
 
       <div className="card">

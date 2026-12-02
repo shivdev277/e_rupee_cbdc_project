@@ -23,7 +23,8 @@ const post = (path, body) =>
 export const api = {
   health: () => request("/api/health"),
 
-  createWallet: () => post("/api/wallet/create"),
+  // The browser generates the key pair; only the public key is sent.
+  registerWallet: (publicKey) => post("/api/wallet/register", { public_key: publicKey }),
 
   resetDemo: () => post("/api/demo/reset"),
 
@@ -31,16 +32,8 @@ export const api = {
 
   mint: (address, amount) => post("/api/wallet/mint", { address, amount }),
 
-  splitWallet: (privateKey, threshold = 3, totalShares = 5) =>
-    post("/api/wallet/split", {
-      private_key: privateKey,
-      threshold,
-      total_shares: totalShares,
-    }),
-
-  recoverWallet: (shares) => post("/api/wallet/recover", { shares }),
-
-  sendTransaction: (payload) => post("/api/transaction/send", payload),
+  // Body built and signed in the browser: see src/crypto/wallet.js
+  submitTransaction: (body) => post("/api/transaction/submit", body),
 
   getLedger: () => request("/api/ledger"),
 
@@ -49,23 +42,8 @@ export const api = {
   decryptDisclosure: (commitment, regulatorKey) =>
     post("/api/compliance/decrypt", { commitment, regulator_key: regulatorKey }),
 
-  // Attack demo endpoints: tamper, forge-signature, spoof-sender,
-  // forge-proof, reuse-proof, replay, overspend
-  attack: (name, payload) => post(`/api/attack/${name}`, payload),
-
   // Offline payments: only load and sync touch the network
   offlineConfig: () => request("/api/offline/config"),
   offlineLoad: (body) => post("/api/offline/load", body),
   offlineSync: (payments) => post("/api/offline/sync", { payments }),
 };
-
-// The payload every payment and attack endpoint expects for a sender wallet.
-export function senderPayload(sender, receiverAddress, amount) {
-  return {
-    sender_private_key: sender.private_key,
-    sender_public_key: sender.public_key,
-    sender_address: sender.address,
-    receiver_address: receiverAddress,
-    amount,
-  };
-}

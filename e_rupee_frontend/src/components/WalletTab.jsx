@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { generateWallet } from "../crypto/wallet";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 const MINT_AMOUNT = 100000;
@@ -18,9 +19,12 @@ export default function WalletTab({ wallets, onCreateWallet, onBalancesChanged, 
     return () => clearTimeout(id);
   }, [confirmReset]);
 
+  // Keys are generated in this browser; only the public key goes to the server.
   async function createOne() {
-    const { data } = await api.createWallet();
-    return onCreateWallet(data);
+    const wallet = generateWallet();
+    const { status, data } = await api.registerWallet(wallet.public_key);
+    if (status !== 200) throw new Error(data.reason);
+    return onCreateWallet({ ...wallet, balance: data.balance });
   }
 
   async function handleCreate(count = 1) {
@@ -77,8 +81,8 @@ export default function WalletTab({ wallets, onCreateWallet, onBalancesChanged, 
         title="Wallets"
         lede="Every wallet is a key pair: the private key signs payments, the public key lets anyone verify them."
       >
-        Each wallet gets an ECDSA key pair on SECP256k1 and an address derived
-        from its public key. The same key powers its Schnorr zero-knowledge
+        Each wallet's ECDSA key pair on SECP256k1 is generated in this browser;
+        the server only learns the public key and derives the address from it. The same key powers its Schnorr zero-knowledge
         proofs. New wallets open with a ₹10,00,000 demo balance.
       </PageHeader>
 

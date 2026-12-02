@@ -17,7 +17,7 @@ import pytest
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 FRONTEND = os.path.join(ROOT, "e_rupee_frontend")
-SCRIPT = os.path.join(FRONTEND, "scripts", "offline-interop.mjs")
+SCRIPT = os.path.join(FRONTEND, "scripts", "crypto-interop.mjs")
 for d in ("wallet", "offline", "ledger"):
     sys.path.append(os.path.join(ROOT, d))
 
