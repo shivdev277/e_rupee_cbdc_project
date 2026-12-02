@@ -47,7 +47,7 @@ class Wallet:
         sig = oc.sign_digest(sign_with or self.priv, oc.load_message(self.address, nonce, requests))
         ok, reason, tokens = load_offline(self.address, nonce, requests, sig, self.db)
         if ok:
-            self.purse += list(zip(tokens, [s for _, s in pairs]))
+            self.purse += list(zip(tokens, [s for _, s in pairs], strict=False))
         return ok, reason
 
     def pay(self, payee, amount, timestamp=None, reuse=None):

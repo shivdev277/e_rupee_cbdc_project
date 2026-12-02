@@ -175,29 +175,29 @@ if __name__ == "__main__":
     # 2. Prover creates a proof bound to a specific transaction
     tx_digest = hashlib.sha256(b"Alice pays Bob 500").digest()
     proof = create_proof(private_key, tx_digest)
-    print(f"\nGenerated proof sent to verifier:")
+    print("\nGenerated proof sent to verifier:")
     print(f"  R = {proof['R']}")
     print(f"  s = {proof['s']}")
     print("(Notice: the private key is NOT part of this proof at all.)")
 
     # 3. Verifier checks the proof using ONLY public information
     is_valid = verify_proof(public_key, proof, tx_digest)
-    print(f"\n[CHECK 1] Verifying genuine proof...")
+    print("\n[CHECK 1] Verifying genuine proof...")
     print(f"Result: {'VALID -- prover knows the secret' if is_valid else 'INVALID'}")
 
     # 4. ATTACK: someone without the secret tries to fake a proof
-    print(f"\n--- Simulating an attacker who does NOT know the secret ---")
+    print("\n--- Simulating an attacker who does NOT know the secret ---")
     _, attacker_point, _ = generate_wallet()
     fake_proof = {"R": attacker_point, "s": format(secrets.randbelow(_N), "064x")}
     is_fake_valid = verify_proof(public_key, fake_proof, tx_digest)
-    print(f"[CHECK 2] Verifying forged proof...")
+    print("[CHECK 2] Verifying forged proof...")
     print(f"Result: {'VALID (BAD!)' if is_fake_valid else 'INVALID (forgery correctly rejected!)'}")
 
     # 5. ATTACK: reuse the genuine proof on a different transaction
-    print(f"\n--- Simulating proof reuse on a different transaction ---")
+    print("\n--- Simulating proof reuse on a different transaction ---")
     other_digest = hashlib.sha256(b"Alice pays Mallory 50000").digest()
     is_reuse_valid = verify_proof(public_key, proof, other_digest)
-    print(f"[CHECK 3] Verifying the same proof against another transaction...")
+    print("[CHECK 3] Verifying the same proof against another transaction...")
     print(f"Result: {'VALID (BAD!)' if is_reuse_valid else 'INVALID (proof is bound to its transaction)'}")
 
     print("\n" + "=" * 60)

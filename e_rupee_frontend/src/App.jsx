@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "./api";
+import { BASE_URL, api } from "./api";
 import Sidebar from "./components/Sidebar";
 import WalletTab from "./components/WalletTab";
 import SendTab from "./components/SendTab";
@@ -63,7 +63,7 @@ function Hero({ backend, theme, onToggleTheme }) {
         <p className="hero-tagline">Digital Rupee security &amp; compliance console</p>
       </div>
       <div className="hero-side">
-        <span className={`status-pill ${backend}`} title="http://127.0.0.1:5000">
+        <span className={`status-pill ${backend}`} title={BASE_URL}>
           <span className="status-dot" />
           {statusText}
         </span>

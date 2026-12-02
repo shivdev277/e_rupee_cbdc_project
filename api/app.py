@@ -62,8 +62,7 @@ from mock_ledger import (
     sender_volume,
 )
 from aml_module import (
-    generate_regulator_key, requires_disclosure,
-    create_disclosure_package, decrypt_disclosure_package,
+    generate_regulator_key, create_disclosure_package, decrypt_disclosure_package,
     OFFICIALS, QUORUM, split_regulator_key, reconstruct_regulator_key,
     STRUCTURING_WINDOW_SECONDS, disclosure_reason,
 )
@@ -71,7 +70,13 @@ import offline_cash
 from offline_settlement import get_issuer_keys, load_offline, settle_payments, list_frauds
 
 app = Flask(__name__)
-CORS(app)  # allows the React dev server (a different port) to call this API
+
+# Only the React dev server may call this API from a browser. Override with
+# ERUPEE_CORS_ORIGINS="https://a.example,https://b.example" if needed.
+_CORS_ORIGINS = os.environ.get(
+    "ERUPEE_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+).split(",")
+CORS(app, origins=_CORS_ORIGINS)
 
 # Set up the ledger database once when the server starts
 init_ledger()
@@ -325,7 +330,7 @@ def api_officials():
         "quorum": QUORUM,
         "officials": [
             {"id": x, "title": title, "share": {"x": x, "y": str(y)}}
-            for title, (x, y) in zip(OFFICIALS, _OFFICIAL_SHARES)
+            for title, (x, y) in zip(OFFICIALS, _OFFICIAL_SHARES, strict=False)
         ],
     })
 
@@ -414,4 +419,8 @@ if __name__ == "__main__":
     print("=" * 60)
     print("Running on http://127.0.0.1:5000")
     print(f"Regulator key split {QUORUM}-of-{len(OFFICIALS)} across officials")
-    app.run(debug=True, port=5000)
+    # Flask's debugger can run arbitrary code if the port is reachable, so it
+    # is off unless explicitly requested (ERUPEE_DEBUG=1) and we bind to
+    # localhost only.
+    app.run(host="127.0.0.1", port=int(os.environ.get("ERUPEE_PORT", "5000")),
+            debug=os.environ.get("ERUPEE_DEBUG") == "1")

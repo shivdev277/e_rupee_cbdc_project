@@ -1,0 +1,8 @@
+# Lint config for the Python backend: `ruff check .`
+line-length = 120
+extend-exclude = ["venv", "e_rupee_frontend"]
+
+[lint]
+# pyflakes, pycodestyle and bugbear. Import sorting stays off: modules
+# extend sys.path before importing their siblings.
+select = ["E", "F", "W", "B"]

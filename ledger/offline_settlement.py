@@ -269,4 +269,4 @@ def list_frauds(db_path=DB_PATH):
     finally:
         conn.close()
     keys = ("serial", "cheater", "victim", "value", "compensated", "evidence", "detected_at")
-    return [dict(zip(keys, r), evidence=json.loads(r[5])) for r in rows]
+    return [dict(zip(keys, r, strict=False), evidence=json.loads(r[5])) for r in rows]

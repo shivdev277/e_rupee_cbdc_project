@@ -162,27 +162,27 @@ if __name__ == "__main__":
 
     # 4. The network/ledger verifies it using Alice's PUBLIC key
     is_valid = verify_transaction(tx, signature, alice_pub)
-    print(f"\n[CHECK 1] Verifying original, untampered transaction...")
+    print("\n[CHECK 1] Verifying original, untampered transaction...")
     print(f"Result: {'VALID' if is_valid else 'INVALID'}")
 
     # 5. ATTACK SIMULATION: an attacker intercepts and changes the amount
-    print(f"\n--- Simulating a Man-in-the-Middle (MITM) attack ---")
+    print("\n--- Simulating a Man-in-the-Middle (MITM) attack ---")
     tampered_tx = dict(tx)  # copy the transaction
     tampered_tx["amount"] = 50000  # attacker changes 500 -> 50000
     print(f"Attacker changed amount from 500 to {tampered_tx['amount']}")
 
     is_tampered_valid = verify_transaction(tampered_tx, signature, alice_pub)
-    print(f"\n[CHECK 2] Verifying TAMPERED transaction (same old signature)...")
+    print("\n[CHECK 2] Verifying TAMPERED transaction (same old signature)...")
     print(f"Result: {'VALID' if is_tampered_valid else 'INVALID (tampering detected!)'}")
 
     # 6. ATTACK SIMULATION: someone tries to forge Alice's signature using
     #    a random OTHER private key (impersonation attempt)
-    print(f"\n--- Simulating an impersonation attempt ---")
+    print("\n--- Simulating an impersonation attempt ---")
     attacker_priv, attacker_pub, attacker_address = generate_wallet()
     forged_signature = sign_transaction(tx, attacker_priv)
     is_forged_valid = verify_transaction(tx, forged_signature, alice_pub)
-    print(f"Attacker tries to sign Alice's transaction with THEIR OWN key...")
-    print(f"\n[CHECK 3] Verifying forged signature against Alice's public key...")
+    print("Attacker tries to sign Alice's transaction with THEIR OWN key...")
+    print("\n[CHECK 3] Verifying forged signature against Alice's public key...")
     print(f"Result: {'VALID' if is_forged_valid else 'INVALID (forgery detected!)'}")
 
     print("\n" + "=" * 60)

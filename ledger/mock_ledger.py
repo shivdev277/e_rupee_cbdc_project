@@ -229,7 +229,7 @@ def get_account(address, db_path=DB_PATH):
         conn.close()
     if row is None:
         return None
-    account = dict(zip(("address", "public_key", "balance", "next_nonce", "frozen"), row))
+    account = dict(zip(("address", "public_key", "balance", "next_nonce", "frozen"), row, strict=False))
     account["frozen"] = bool(account["frozen"])
     return account
 
@@ -422,7 +422,7 @@ def view_chain(db_path=DB_PATH):
     finally:
         conn.close()
     keys = ("seq", "commitment", "status", "recorded_at", "prev_hash", "entry_hash")
-    return [dict(zip(keys, r)) for r in rows]
+    return [dict(zip(keys, r, strict=False)) for r in rows]
 
 
 def verify_chain(db_path=DB_PATH):
@@ -541,20 +541,20 @@ if __name__ == "__main__":
     signature = sign_transaction(tx, alice_priv)
     zkp_proof = create_proof(alice_priv, transaction_digest(tx))
 
-    print(f"\nAlice (balance Rs 1,000) sends Rs 750 to Bob.")
+    print("\nAlice (balance Rs 1,000) sends Rs 750 to Bob.")
     print("(The ledger below will NOT show 750, or either address, anywhere.)")
 
-    print(f"\n[SUBMISSION 1] First time submitting this transaction...")
+    print("\n[SUBMISSION 1] First time submitting this transaction...")
     accepted, reason, receipt = submit_transaction(tx, signature, alice_pub, zkp_proof, demo_db)
     print(f"Result: {reason}")
 
     # 3. ATTACK: replay the exact same transaction
-    print(f"\n[SUBMISSION 2] Replaying the SAME transaction...")
+    print("\n[SUBMISSION 2] Replaying the SAME transaction...")
     accepted2, reason2, _ = submit_transaction(tx, signature, alice_pub, zkp_proof, demo_db)
     print(f"Result: {reason2}")
 
     # 4. ATTACK: spend the same rupees again in a NEW transaction
-    print(f"\n[SUBMISSION 3] A new Rs 750 payment (only Rs 250 left)...")
+    print("\n[SUBMISSION 3] A new Rs 750 payment (only Rs 250 left)...")
     tx3 = create_transaction(alice_address, bob_address, amount=750,
                              nonce=get_next_nonce(alice_address, demo_db))
     accepted3, reason3, _ = submit_transaction(
@@ -562,7 +562,7 @@ if __name__ == "__main__":
         create_proof(alice_priv, transaction_digest(tx3)), demo_db)
     print(f"Result: {reason3}")
 
-    print(f"\n--- What the RBI ledger actually contains ---")
+    print("\n--- What the RBI ledger actually contains ---")
     for commitment, status, recorded_at in view_ledger(demo_db):
         print(f"  commitment: {commitment[:24]}...  status: {status}  time: {recorded_at:.2f}")
     print("\nNotice: no sender, no receiver, no amount is visible above.")

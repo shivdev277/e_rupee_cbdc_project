@@ -174,13 +174,13 @@ if __name__ == "__main__":
 
     print(f"\nSplit into {TOTAL_SHARES} shares (need any {THRESHOLD} to recover):")
     labels = ["Phone", "Bank", "Trusted Contact", "RBI Recovery Service", "Backup Location"]
-    for label, (x, y) in zip(labels, shares):
+    for label, (x, y) in zip(labels, shares, strict=False):
         print(f"  Share for [{label}] -> x={x}, y={y}")
 
     # 4. Simulate LOSING the phone AND the trusted contact's share
     #    (i.e., we lost 2 of 5 shares -- can we still recover with the
     #    remaining 3? YES, because threshold = 3)
-    print(f"\nSimulating device loss: phone and trusted-contact shares are LOST.")
+    print("\nSimulating device loss: phone and trusted-contact shares are LOST.")
     surviving_shares = [shares[1], shares[3], shares[4]]  # Bank, RBI, Backup
     print("Attempting recovery using: Bank, RBI Recovery Service, Backup Location")
 

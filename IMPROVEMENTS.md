@@ -114,26 +114,25 @@ Refinements to the design above, made while building:
 - Not done: webcam QR scanning for a two-laptop demo (scanning is simulated
   in one browser by decoding the same QR payload).
 
-## Part C: Demo polish
+## Part C: Demo polish ✅ done
 
-- **Move online Send signing into the browser** (reuse `src/offline/cash.js` helpers),
-  so private keys never reach the API at all.
+| Item | Result |
+|---|---|
+| Persistence | Wallets, offline coins, cached issuer key and active tab survive a refresh; stale wallets are flagged; **Quick setup** (Alice, Bob, Carol) and two-click **Reset demo** (`POST /api/demo/reset`) |
+| Keys stay in the browser | Wallet creation, Send, all 7 attacks and Shamir split/recover run client-side (`src/crypto/`). The API only receives public keys, signatures and proofs (`/api/wallet/register`, `/api/transaction/submit`). The transaction digest is now a fixed text format both languages hash identically. The e2e test checks that no private key appears in any request |
+| Ledger hash chain | `prev_hash`/`entry_hash` per row, `GET /api/ledger/verify`, and insider attacks (edit, delete, **rewrite history**) with undo. A rewrite fools the chain, and only the browser's witnessed hashes catch it |
+| Regulator quorum | Key split 3-of-5 across named officials; the full key is never sent anywhere; 2 approvals rebuild a wrong key, so the quorum is enforced by maths |
+| Structuring | Rolling 24h total per sender (bank tier); split payments over ₹2,00,000 are sealed with the reason |
+| Start + docs | `./run.sh` / `./run.sh test`, root `README.md` (architecture diagram, demo script, threat model, limitations), frontend README |
+| Hygiene | Pinned `requirements.txt` + `requirements-dev.txt`, `ruff.toml` (clean), debug and port from env vars, binds to localhost, CORS limited to the console origin, `VITE_API_URL`, GitHub Actions CI |
 
-- **Ledger hash chain** + "verify chain" button + a "tamper with the DB" attack
-  that turns the chain red. Very visual.
-- **Persist wallets in localStorage**, plus a "Reset demo" button and a seed
-  script (Alice, Bob, Carol with balances), so a page refresh mid-presentation
-  doesn't lose everything.
-- **Regulator key as a 3-of-5 quorum of officials** using the Shamir module.
-  It replaces the `GET /regulator-key` endpoint and visibly shows "no single
-  official can decrypt".
-- **Structuring detection**: flag several payments just under ₹2,00,000 from
-  one sender within a time window.
-- **One-command start** (`./run.sh` or `make dev`) and a root `README.md` with
-  an architecture diagram, setup steps, threat model and a "demo
-  simplifications" section.
-- Light hygiene only: pytest, pinned `requirements.txt`, `debug` from an env
-  var, CORS limited to the dev origin, basic input validation.
+Verification: 67 pytest tests (including browser-vs-Python interop), a 14/14
+threat report, and a 36-step headless-Chromium run of the whole console.
+
+Not done (needs repo-owner access or is out of scope):
+- Deleting the stale `ui-polish` remote branch (identical to `main`).
+- Webcam QR scanning for a two-laptop offline demo.
+- Blind issuance for offline coins, and range proofs to hide amounts.
 
 ## Suggested order
 

@@ -1,4 +1,5 @@
-const BASE_URL = "http://127.0.0.1:5000";
+// Override with VITE_API_URL in e_rupee_frontend/.env.local if the API runs elsewhere.
+export const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:5000";
 
 /*
  * Throws only when the backend is unreachable or crashes (5xx). Rejections

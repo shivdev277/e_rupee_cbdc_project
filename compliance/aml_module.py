@@ -79,9 +79,10 @@ OFFICIALS = (
     "Data protection officer",
 )
 QUORUM = 3
+TOTAL_OFFICIALS = len(OFFICIALS)
 
 
-def split_regulator_key(regulator_key, threshold=QUORUM, total=len(OFFICIALS)):
+def split_regulator_key(regulator_key, threshold=QUORUM, total=TOTAL_OFFICIALS):
     """Returns [(x, y), ...]: one share per official."""
     return split_secret(int.from_bytes(regulator_key, "big"), threshold, total)
 
@@ -214,7 +215,7 @@ if __name__ == "__main__":
     if requires_disclosure(large_tx["amount"]):
         print(f"At/above threshold of Rs {DISCLOSURE_THRESHOLD} -> disclosure package created.")
         package = create_disclosure_package(large_tx, regulator_key)
-        print(f"Encrypted package (unreadable without regulator key):")
+        print("Encrypted package (unreadable without regulator key):")
         print(f"  nonce:      {package['nonce']}")
         print(f"  ciphertext: {package['ciphertext'][:48]}...")
         print(f"  tag:        {package['tag']}")
@@ -222,18 +223,18 @@ if __name__ == "__main__":
         print("Below threshold (unexpected for a large amount!)")
 
     # --- Attempt 1: WRONG key tries to decrypt (unauthorised access attempt) ---
-    print(f"\n--- Simulating an unauthorised party trying to read the package ---")
+    print("\n--- Simulating an unauthorised party trying to read the package ---")
     wrong_key = generate_regulator_key()
     try:
         decrypt_disclosure_package(package, wrong_key)
         print("Result: DECRYPTED (this would be a serious security failure!)")
-    except (ValueError, KeyError) as e:
+    except (ValueError, KeyError):
         print("Result: DECRYPTION FAILED -- unauthorised access correctly blocked.")
 
     # --- Attempt 2: CORRECT regulator key decrypts it (legal investigation) ---
-    print(f"\n--- Simulating an authorised regulator with the correct key ---")
+    print("\n--- Simulating an authorised regulator with the correct key ---")
     recovered = decrypt_disclosure_package(package, regulator_key)
-    print(f"Result: DECRYPTED successfully.")
+    print("Result: DECRYPTED successfully.")
     print(f"Recovered transaction: {json.dumps(recovered, indent=2)}")
 
     print("\n" + "=" * 60)
@@ -241,5 +242,5 @@ if __name__ == "__main__":
     print("=" * 60)
     print("Small transaction stayed private:      PASSED")
     print("Large transaction flagged correctly:   PASSED")
-    print(f"Unauthorised decryption blocked:       PASSED")
+    print("Unauthorised decryption blocked:       PASSED")
     print(f"Authorised decryption succeeded:       {'PASSED' if recovered['amount'] == 350000 else 'FAILED'}")

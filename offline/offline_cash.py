@@ -348,7 +348,7 @@ if __name__ == "__main__":
     c1, f1 = challenge(token["serial"], bob, now), int(pay_bob["spends"][0]["point"], 16)
     c2, f2 = challenge(token["serial"], carol, now + 1), int(pay_carol["spends"][0]["point"], 16)
     m = recover_line_secret(c1, f1, c2, f2)
-    print(f"\n[SYNC] Ledger sees the serial twice -> two points -> line recovered.")
+    print("\n[SYNC] Ledger sees the serial twice -> two points -> line recovered.")
     print(f"       m matches the token's commitment: {line_secret_matches(m, token['line_I'])}")
     print(f"       Escrow opens to: {open_escrow(escrow, token['serial'], m)}")
     print(f"       Alice's address: {alice}")

@@ -189,7 +189,7 @@ def _http_load(client, wallet, amount):
     data = client.post("/api/offline/load", json={
         "address": wallet["address"], "nonce": info["next_nonce"], "requests": requests, "signature": sig,
     }).get_json()
-    return data, list(zip(data["tokens"], [s for _, s in pairs]))
+    return data, list(zip(data["tokens"], [s for _, s in pairs], strict=False))
 
 
 def test_offline_double_spend_over_http(client):

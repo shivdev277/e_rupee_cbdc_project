@@ -72,7 +72,7 @@ def test_browser_wallet_against_python_ledger(db):
     ok, reason, tokens = load_offline(alice, 0, load["requests"], load["signature"], db)
     assert ok, reason
 
-    coins = [{"token": t, "secrets": s} for t, s in zip(tokens, load["secrets"])]
+    coins = [{"token": t, "secrets": s} for t, s in zip(tokens, load["secrets"], strict=False)]
     now = int(time.time())
     bundle = js("pay", coins=coins, amount=370, payee=bob, timestamp=now)
     assert sum(s["token"]["value"] for s in bundle["spends"]) == 370
@@ -99,7 +99,7 @@ def test_browser_verifier_against_python_payments(db):
     assert ok
     _, issuer_pub = get_issuer_keys(db)
     now = int(time.time())
-    bundle = oc.create_payment(list(zip(tokens, [s for _, s in pairs])), bob, now)
+    bundle = oc.create_payment(list(zip(tokens, [s for _, s in pairs], strict=False)), bob, now)
 
     verdicts = js("verify", bundle=bundle, issuer_public_key=issuer_pub, denominations=CONFIG["denominations"])
     assert all(ok for ok, _ in verdicts)
