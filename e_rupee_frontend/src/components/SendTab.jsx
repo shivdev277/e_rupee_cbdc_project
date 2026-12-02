@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { api } from "../api";
 import Pipeline from "./Pipeline";
+import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const AML_THRESHOLD = 200000;
 
 export default function SendTab({ wallets, onDisclosureCreated }) {
   const [senderAddr, setSenderAddr] = useState("");
@@ -11,8 +13,10 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
   const [pipeline, setPipeline] = useState({});
   const [result, setResult] = useState(null);
   const [sending, setSending] = useState(false);
+  const toast = useToast();
 
   const sender = wallets.find((w) => w.address === senderAddr);
+  const willFlag = Number(amount) >= AML_THRESHOLD;
 
   async function handleSend() {
     if (!sender || !receiverAddr || !amount) return;
@@ -47,104 +51,142 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
 
       setResult(data);
 
+      if (data.accepted) {
+        toast(
+          data.requires_disclosure
+            ? `₹${formatINR(amount)} recorded - flagged for AML disclosure`
+            : `₹${formatINR(amount)} sent - stayed fully private`,
+          "success"
+        );
+      } else {
+        toast("Transaction rejected by the ledger", "error");
+      }
+
       if (data.accepted && data.requires_disclosure && data.tx_hash) {
         onDisclosureCreated(data.tx_hash);
       }
-    } catch (e) {
+    } catch {
       setPipeline({ sign: "failed" });
       setResult({ accepted: false, reason: "Could not reach the backend server." });
+      toast("Backend unreachable", "error");
     } finally {
       setSending(false);
     }
   }
 
+  const canSend = !sending && sender && receiverAddr && amount;
+
   return (
     <div>
-      <h1 className="page-title">Send e-Rupees</h1>
-      <p className="page-sub">
-        Every transfer is signed, proven with a zero-knowledge proof, and
-        checked against the ledger before being recorded. Watch the pipeline
-        below light up as each stage completes.
-      </p>
+      <PageHeader
+        step="Payments"
+        icon="send"
+        title="Send e-Rupees"
+        lede="Every transfer is signed, proven and verified before the ledger records anything."
+      >
+        Watch the pipeline below: signature (who sent it), zero-knowledge proof
+        (ownership without revealing the secret), then the ledger's checks.
+      </PageHeader>
 
       <div className="card">
-        <h3>Transfer</h3>
+        <div className="card-head">
+          <h3>Transfer</h3>
+          {amount && (
+            <span className={`tag ${willFlag ? "flagged" : "private"}`}>
+              <Icon name={willFlag ? "lock" : "shield"} size={12} />
+              {willFlag ? "Will trigger AML disclosure" : "Will stay private"}
+            </span>
+          )}
+        </div>
 
         <div className="field-row">
           <div className="field">
-            <label>From wallet</label>
-            <select value={senderAddr} onChange={(e) => setSenderAddr(e.target.value)}>
-              <option value="">Select sender...</option>
+            <label htmlFor="send-from">From wallet</label>
+            <select id="send-from" value={senderAddr} onChange={(e) => setSenderAddr(e.target.value)}>
+              <option value="">Select sender…</option>
               {wallets.map((w) => (
                 <option key={w.address} value={w.address}>
-                  {w.label} ({w.address.slice(0, 10)}...)
+                  {w.label} ({w.address.slice(0, 8)}…)
                 </option>
               ))}
             </select>
           </div>
 
           <div className="field">
-            <label>To address</label>
-            <select value={receiverAddr} onChange={(e) => setReceiverAddr(e.target.value)}>
-              <option value="">Select receiver...</option>
+            <label htmlFor="send-to">To wallet</label>
+            <select id="send-to" value={receiverAddr} onChange={(e) => setReceiverAddr(e.target.value)}>
+              <option value="">Select receiver…</option>
               {wallets
                 .filter((w) => w.address !== senderAddr)
                 .map((w) => (
                   <option key={w.address} value={w.address}>
-                    {w.label} ({w.address.slice(0, 10)}...)
+                    {w.label} ({w.address.slice(0, 8)}…)
                   </option>
                 ))}
             </select>
           </div>
 
-          <div className="field" style={{ minWidth: 140 }}>
-            <label>Amount (Rs)</label>
-            <input
-              type="number"
-              value={amount}
-              onChange={(e) => setAmount(e.target.value)}
-            />
+          <div className="field narrow">
+            <label htmlFor="send-amount">Amount</label>
+            <div className="input-prefix">
+              <span>₹</span>
+              <input
+                id="send-amount"
+                type="number"
+                min="1"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+            </div>
           </div>
 
-          <button
-            className="btn gold"
-            onClick={handleSend}
-            disabled={sending || !sender || !receiverAddr || !amount}
-          >
-            {sending ? "Processing..." : "Send"}
+          <button className="btn gold" onClick={handleSend} disabled={!canSend}>
+            {sending ? <Spinner /> : <Icon name="send" size={16} />}
+            {sending ? "Processing…" : `Send ₹${formatINR(amount) || "0"}`}
           </button>
         </div>
 
         <p className="hint">
-          Amounts of Rs 2,00,000 or more will trigger the AML compliance
-          layer (see the Compliance tab) instead of staying fully private.
+          <Icon name="info" size={14} />
+          Amounts of ₹2,00,000 or more are sealed into an encrypted disclosure package
+          (see the Compliance tab) instead of staying fully private.
         </p>
 
         <Pipeline status={pipeline} />
 
         {result && (
-          <div className={`result-banner ${result.accepted ? "success" : "error"}`}>
-            {result.accepted ? "Accepted: " : "Rejected: "}
-            {result.reason}
-            {result.accepted && (
-              <>
-                {" "}
-                {result.requires_disclosure ? (
-                  <span className="tag flagged" style={{ marginLeft: 8 }}>
-                    Flagged for AML disclosure
-                  </span>
-                ) : (
-                  <span className="tag private" style={{ marginLeft: 8 }}>
-                    Stayed fully private
+          <div className={`result-banner delayed ${result.accepted ? "success" : "error"}`}>
+            <span className="banner-icon">
+              <Icon name={result.accepted ? "check" : "x"} size={14} />
+            </span>
+            <div className="banner-body">
+              <span className="banner-title">
+                {result.accepted ? "Accepted onto the ledger" : "Rejected"}
+                {result.accepted && (
+                  <span
+                    className={`tag ${result.requires_disclosure ? "flagged" : "private"}`}
+                    style={{ marginLeft: 10 }}
+                  >
+                    {result.requires_disclosure ? "Flagged for AML disclosure" : "Stayed fully private"}
                   </span>
                 )}
-              </>
-            )}
+              </span>
+              {result.reason}
+              {result.requires_disclosure && result.tx_hash && (
+                <div style={{ marginTop: 8 }}>
+                  Disclosure package for <Hash value={result.tx_hash} /> is ready in the
+                  Compliance tab.
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {wallets.length < 2 && (
-          <p className="hint">Create at least two wallets first, in the Wallet tab.</p>
+          <p className="hint" style={{ marginTop: 16 }}>
+            <Icon name="info" size={14} />
+            Create at least two wallets first, in the Wallet tab.
+          </p>
         )}
       </div>
     </div>

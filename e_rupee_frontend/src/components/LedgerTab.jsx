@@ -1,19 +1,25 @@
 import { useState, useEffect } from "react";
 import { api } from "../api";
+import { Hash, Icon, PageHeader, Spinner, useToast } from "./ui";
 
 export default function LedgerTab() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  const toast = useToast();
 
-  async function refresh() {
+  async function refresh(announce = false) {
     setLoading(true);
     try {
       const { data } = await api.getLedger();
       setRows(data.reverse());
-    } catch (e) {
+      if (announce) toast(`Ledger refreshed - ${data.length} entries`, "info");
+    } catch {
       // silent - backend may not be running yet
+      if (announce) toast("Backend unreachable", "error");
     } finally {
       setLoading(false);
+      setLoadedOnce(true);
     }
   }
 
@@ -23,48 +29,93 @@ export default function LedgerTab() {
 
   return (
     <div>
-      <h1 className="page-title">RBI Ledger</h1>
-      <p className="page-sub">
-        This is everything the ledger actually stores. There is no sender,
-        receiver, or amount column at all &mdash; only a transaction hash, a
-        status, and a timestamp. This is the privacy guarantee in practice,
-        not just a claim.
-      </p>
+      <PageHeader
+        step="Privacy"
+        icon="ledger"
+        title="RBI Ledger"
+        lede="This is everything the ledger stores: no sender, no receiver, no amount."
+      >
+        Each row is only a SHA-256 fingerprint of a verified transaction, its
+        status, and when it was recorded. An insider with full database access
+        sees exactly this.
+      </PageHeader>
 
       <div className="card">
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-          <h3>Stored entries ({rows.length})</h3>
-          <button className="btn outline" onClick={refresh} disabled={loading}>
-            {loading ? "Refreshing..." : "Refresh"}
+        <div className="card-head">
+          <h3>
+            Stored entries <span className="tag neutral">{rows.length}</span>
+          </h3>
+          <button className="btn outline small" onClick={() => refresh(true)} disabled={loading}>
+            {loading ? <Spinner size={12} /> : <Icon name="replay" size={14} />}
+            {loading ? "Refreshing…" : "Refresh"}
           </button>
         </div>
 
-        {rows.length === 0 ? (
-          <p className="hint">
-            No transactions recorded yet. Send one from the Send tab.
-          </p>
+        {!loadedOnce ? (
+          <div className="table-wrap">
+            <table>
+              <tbody>
+                {[0, 1, 2].map((i) => (
+                  <tr className="skeleton-row" key={i}>
+                    <td style={{ width: "55%" }}>
+                      <span className="skeleton" />
+                    </td>
+                    <td>
+                      <span className="skeleton" style={{ width: 60 }} />
+                    </td>
+                    <td>
+                      <span className="skeleton" style={{ width: 120 }} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : rows.length === 0 ? (
+          <div className="empty-state">
+            <span className="empty-icon">
+              <Icon name="ledger" size={22} />
+            </span>
+            <strong>No transactions yet</strong>
+            Send one from the Send tab to see it appear here.
+          </div>
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th>Transaction hash</th>
-                <th>Status</th>
-                <th>Recorded at</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => (
-                <tr key={r.tx_hash}>
-                  <td className="hash">{r.tx_hash}</td>
-                  <td>
-                    <span className="tag ok">{r.status}</span>
-                  </td>
-                  <td>{new Date(r.recorded_at * 1000).toLocaleString()}</td>
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Transaction hash (SHA-256)</th>
+                  <th>Status</th>
+                  <th>Recorded at</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={r.tx_hash} style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
+                    <td className="hash">
+                      <Hash value={r.tx_hash} head={16} tail={8} />
+                    </td>
+                    <td>
+                      <span className="tag ok">
+                        <Icon name="check" size={11} />
+                        {r.status}
+                      </span>
+                    </td>
+                    <td className="muted">{new Date(r.recorded_at * 1000).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
+
+        <div className="callout">
+          <Icon name="shield" size={16} />
+          <span>
+            Not stored anywhere in this table: sender address, receiver address, amount.
+            Duplicate hashes are rejected, which is how replayed payments are caught.
+          </span>
+        </div>
       </div>
     </div>
   );

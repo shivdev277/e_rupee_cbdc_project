@@ -1,19 +1,30 @@
 import { useState } from "react";
 import { api } from "../api";
+import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 export default function ComplianceTab({ pendingTxHash }) {
   const [txHash, setTxHash] = useState(pendingTxHash || "");
   const [regulatorKey, setRegulatorKey] = useState("");
+  const [keyKind, setKeyKind] = useState(null); // "correct" | "wrong" | null
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   async function revealDemoKey() {
-    const { data } = await api.getRegulatorKey();
-    setRegulatorKey(data.regulator_key);
+    try {
+      const { data } = await api.getRegulatorKey();
+      setRegulatorKey(data.regulator_key);
+      setKeyKind("correct");
+      setResult(null);
+    } catch {
+      toast("Backend unreachable", "error");
+    }
   }
 
-  function useWrongKey() {
+  function applyWrongKey() {
     setRegulatorKey("00".repeat(32));
+    setKeyKind("wrong");
+    setResult(null);
   }
 
   async function attemptDecrypt() {
@@ -23,81 +34,132 @@ export default function ComplianceTab({ pendingTxHash }) {
     try {
       const { data } = await api.decryptDisclosure(txHash, regulatorKey);
       setResult(data);
-    } catch (e) {
+      toast(
+        data.success ? "Package decrypted with the regulator key" : "Decryption blocked",
+        data.success ? "success" : "error"
+      );
+    } catch {
       setResult({ success: false, reason: "Request failed." });
+      toast("Request failed", "error");
     } finally {
       setBusy(false);
     }
   }
 
+  const tx = result?.success ? result.transaction : null;
+
   return (
     <div>
-      <h1 className="page-title">Compliance / Selective Disclosure</h1>
-      <p className="page-sub">
-        Transactions of Rs 2,00,000 or more are encrypted into a disclosure
-        package that only an authorised regulator key can open. Small
-        transactions never generate a package at all &mdash; they simply
-        stay private.
-      </p>
+      <PageHeader
+        step="Regulatory"
+        icon="scale"
+        title="Compliance"
+        lede="Payments of ₹2,00,000 or more are sealed so only the regulator's key can open them."
+      >
+        This is RBI's "anonymous for small, traceable for large" idea in practice.
+        Small payments never create a package; large ones are encrypted with
+        AES-256-GCM, so a wrong key or any tampering fails loudly.
+      </PageHeader>
 
       <div className="card">
-        <h3>Attempt to unlock a large transaction</h3>
+        <div className="card-head">
+          <h3>
+            <Icon name={tx ? "unlock" : "lock"} size={18} /> Unlock a large transaction
+          </h3>
+          {pendingTxHash && <span className="tag gold">Package waiting from Send tab</span>}
+        </div>
 
         <div className="field-row">
-          <div className="field" style={{ minWidth: 340 }}>
-            <label>Transaction hash</label>
+          <div className="field">
+            <label htmlFor="cmp-hash">Transaction hash</label>
             <input
+              id="cmp-hash"
               value={txHash}
               onChange={(e) => setTxHash(e.target.value)}
-              placeholder="Send a Rs 2,00,000+ transaction first"
+              placeholder="Send a ₹2,00,000+ transaction first"
             />
           </div>
         </div>
 
         <div className="field-row">
-          <div className="field" style={{ minWidth: 340 }}>
-            <label>Regulator key</label>
+          <div className="field">
+            <label htmlFor="cmp-key">
+              Regulator key{" "}
+              {keyKind && (
+                <span className={`tag ${keyKind === "correct" ? "ok" : "blocked"}`}>
+                  {keyKind === "correct" ? "correct key" : "wrong key"}
+                </span>
+              )}
+            </label>
             <input
+              id="cmp-key"
               value={regulatorKey}
-              onChange={(e) => setRegulatorKey(e.target.value)}
+              onChange={(e) => {
+                setRegulatorKey(e.target.value);
+                setKeyKind(null);
+              }}
               placeholder="Paste a regulator key, or use a button below"
             />
           </div>
         </div>
 
         <div className="field-row">
-          <button className="btn outline" onClick={revealDemoKey}>
-            Reveal correct key (demo only)
+          <button className="btn outline" onClick={applyWrongKey}>
+            <Icon name="x" size={14} />
+            Try a wrong key
           </button>
-          <button className="btn outline" onClick={useWrongKey}>
-            Use a wrong key instead
+          <button className="btn outline" onClick={revealDemoKey}>
+            <Icon name="key" size={14} />
+            Load regulator key (demo only)
           </button>
           <button className="btn gold" onClick={attemptDecrypt} disabled={busy || !txHash || !regulatorKey}>
-            {busy ? "Decrypting..." : "Attempt decrypt"}
+            {busy ? <Spinner /> : <Icon name="unlock" size={16} />}
+            {busy ? "Decrypting…" : "Decrypt package"}
           </button>
         </div>
 
-        <p className="hint">
-          In a real deployment, the regulator key would never be exposed by
-          an API &mdash; it would be held under legal process, likely split
-          across several officials. It is shown here only so the unlock flow
-          can be demonstrated live.
-        </p>
-
         {result && (
           <div className={`result-banner ${result.success ? "success" : "error"}`}>
-            {result.success ? (
-              <>
-                Decryption succeeded. Revealed transaction:
-                <pre style={{ marginTop: 8, fontSize: 12 }}>
-                  {JSON.stringify(result.transaction, null, 2)}
-                </pre>
-              </>
-            ) : (
-              <>Decryption blocked: {result.reason}</>
-            )}
+            <span className="banner-icon">
+              <Icon name={result.success ? "unlock" : "lock"} size={14} />
+            </span>
+            <div className="banner-body">
+              {result.success ? (
+                <>
+                  <span className="banner-title">Decryption succeeded: transaction revealed</span>
+                  <dl className="reveal-grid">
+                    <dt>Amount</dt>
+                    <dd className="amount-big">₹{formatINR(tx?.amount)}</dd>
+                    <dt>Sender</dt>
+                    <dd>
+                      <Hash value={tx?.sender} head={10} tail={6} />
+                    </dd>
+                    <dt>Receiver</dt>
+                    <dd>
+                      <Hash value={tx?.receiver} head={10} tail={6} />
+                    </dd>
+                    <dt>Timestamp</dt>
+                    <dd>{tx?.timestamp ? new Date(tx.timestamp * 1000).toLocaleString() : "-"}</dd>
+                  </dl>
+                </>
+              ) : (
+                <>
+                  <span className="banner-title">Decryption blocked</span>
+                  {result.reason}
+                </>
+              )}
+            </div>
           </div>
         )}
+
+        <div className="callout">
+          <Icon name="info" size={16} />
+          <span>
+            In a real deployment the regulator key would never be served by an API.
+            It would sit in an HSM, split across several officials, and be used only
+            under a legal order. It is loaded here only so the unlock can be shown live.
+          </span>
+        </div>
       </div>
     </div>
   );

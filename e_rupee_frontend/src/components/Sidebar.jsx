@@ -1,35 +1,47 @@
+import { Icon } from "./ui";
+
 const TABS = [
-  { id: "wallet", label: "Wallet" },
-  { id: "send", label: "Send" },
-  { id: "ledger", label: "Ledger" },
-  { id: "recovery", label: "Recovery" },
-  { id: "compliance", label: "Compliance" },
+  { id: "wallet", label: "Wallet", icon: "wallet" },
+  { id: "send", label: "Send", icon: "send" },
+  { id: "attack", label: "Attack Demo", icon: "shield" },
+  { id: "ledger", label: "Ledger", icon: "ledger" },
+  { id: "recovery", label: "Recovery", icon: "key" },
+  { id: "compliance", label: "Compliance", icon: "scale" },
 ];
 
-export default function Sidebar({ activeTab, onChange }) {
+export default function Sidebar({ activeTab, onChange, walletCount = 0 }) {
   return (
     <aside className="sidebar">
-      <div className="brand">
-        <span className="mark">e₹ Framework</span>
-        <span className="sub">Privacy-preserving CBDC security demo</span>
-      </div>
+      <div className="nav-label">Console</div>
 
       <nav className="nav">
-        {TABS.map((tab) => (
+        {TABS.map((tab, i) => (
           <button
             key={tab.id}
             className={activeTab === tab.id ? "active" : ""}
             onClick={() => onChange(tab.id)}
+            aria-current={activeTab === tab.id ? "page" : undefined}
           >
+            <span className="nav-num">{String(i + 1).padStart(2, "0")}</span>
+            <Icon name={tab.icon} size={16} />
             {tab.label}
           </button>
         ))}
       </nav>
 
       <div className="sidebar-foot">
-        Zero-Knowledge Proofs · Threshold Key Management
-        <br />
-        Backend: Flask · http://127.0.0.1:5000
+        <div className="foot-row">
+          <span>Session wallets</span>
+          <span>{walletCount}</span>
+        </div>
+        <div className="foot-row">
+          <span>Environment</span>
+          <span>Sandbox</span>
+        </div>
+        <div className="foot-row">
+          <span>API</span>
+          <span>127.0.0.1:5000</span>
+        </div>
       </div>
     </aside>
   );

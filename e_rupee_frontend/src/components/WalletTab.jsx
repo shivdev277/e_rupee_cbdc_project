@@ -1,72 +1,101 @@
 import { useState } from "react";
 import { api } from "../api";
-
-function short(str, n = 18) {
-  if (!str) return "";
-  return str.length > n ? `${str.slice(0, n)}...` : str;
-}
+import { Hash, Icon, PageHeader, Spinner, useToast } from "./ui";
 
 export default function WalletTab({ wallets, onCreateWallet }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const toast = useToast();
 
   async function handleCreate() {
     setLoading(true);
     setError(null);
     try {
       const { data } = await api.createWallet();
-      onCreateWallet(data);
-    } catch (e) {
-      setError(
-        "Could not reach the backend. Is the Flask server running on port 5000?"
-      );
+      const label = onCreateWallet(data);
+      toast(`${label || "Wallet"} created`, "success");
+    } catch {
+      setError("Could not reach the backend. Is the Flask server running on port 5000?");
+      toast("Backend unreachable - wallet not created", "error");
     } finally {
       setLoading(false);
     }
   }
 
+  const nextLabel = ["Alice", "Bob"][wallets.length];
+
   return (
     <div>
-      <h1 className="page-title">Wallets</h1>
-      <p className="page-sub">
-        Each wallet holds a private key (ECDSA), a public key, and a
-        zero-knowledge identity secret. The private key never leaves this
-        demo's local state, exactly like it would stay on a real device.
-      </p>
+      <PageHeader
+        step="Identity"
+        icon="wallet"
+        title="Wallets"
+        lede="Every wallet is a key pair: the private key signs payments, the public key lets anyone verify them."
+      >
+        Each wallet gets an ECDSA key pair on SECP256k1, an address derived
+        from its public key, and a separate Schnorr zero-knowledge identity.
+      </PageHeader>
 
       <div className="card">
-        <h3>Create a new wallet</h3>
+        <div className="card-head">
+          <h3>Create a new wallet</h3>
+          <span className="tag neutral">{wallets.length} created</span>
+        </div>
         <p className="hint">
-          Generates a fresh key pair using the SECP256k1 curve, plus a
-          Schnorr zero-knowledge identity.
+          <Icon name="info" size={14} />
+          Create at least two wallets (Alice and Bob) to use the Send and Attack tabs.
         </p>
         <button className="btn gold" onClick={handleCreate} disabled={loading}>
-          {loading ? "Generating..." : "Create Wallet"}
+          {loading ? <Spinner /> : <Icon name="plus" size={16} />}
+          {loading ? "Generating keys…" : nextLabel ? `Create Wallet (${nextLabel})` : "Create Wallet"}
         </button>
         {error && (
-          <p style={{ color: "#7a2820", marginTop: 12, fontSize: 13 }}>
-            {error}
-          </p>
+          <div className="result-banner error">
+            <span className="banner-icon">
+              <Icon name="x" size={14} />
+            </span>
+            <div className="banner-body">{error}</div>
+          </div>
         )}
       </div>
 
       {wallets.length > 0 && (
         <div className="card">
-          <h3>Your wallets ({wallets.length})</h3>
-          {wallets.map((w) => (
-            <div className="wallet-card" key={w.address}>
-              <span className="key-label">{w.label}</span>
-              <div className="addr">{w.address}</div>
-              <div style={{ marginTop: 10 }}>
-                <span className="key-label">Private key (kept local only)</span>
-                <div className="key-block">{short(w.private_key, 40)}</div>
+          <div className="card-head">
+            <h3>Your wallets</h3>
+          </div>
+          <div className="wallet-grid">
+            {wallets.map((w) => (
+              <div className="wallet-card" key={w.address}>
+                <div className="wallet-head">
+                  <span className="avatar">{w.label.match(/\(([A-Z])/)?.[1] || w.label.slice(-1)}</span>
+                  <span className="wallet-name">{w.label}</span>
+                </div>
+                <div className="kv">
+                  <span className="key-label">Address</span>
+                  <Hash value={w.address} head={10} tail={6} />
+                </div>
+                <div className="kv">
+                  <span className="key-label">Public key (shareable)</span>
+                  <Hash value={w.public_key} />
+                </div>
+                <div className="kv">
+                  <span className="key-label">
+                    Private key <span className="tag flagged">secret</span>
+                  </span>
+                  <Hash value={w.private_key} head={6} tail={4} />
+                </div>
               </div>
-              <div>
-                <span className="key-label">Public key</span>
-                <div className="key-block">{short(w.public_key, 40)}</div>
-              </div>
-            </div>
-          ))}
+            ))}
+          </div>
+          <div className="callout">
+            <Icon name="info" size={16} />
+            <span>
+              Demo simplification: keys live in this browser session and are sent to
+              the local backend for signing. In a real wallet the private key never
+              leaves the device.
+            </span>
+          </div>
         </div>
       )}
     </div>
