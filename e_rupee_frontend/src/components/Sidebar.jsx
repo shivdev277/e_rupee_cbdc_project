@@ -1,4 +1,4 @@
-import { BASE_URL } from "../api";
+import { API_LABEL } from "../api";
 import { Icon } from "./ui";
 
 const TABS = [
@@ -42,7 +42,7 @@ export default function Sidebar({ activeTab, onChange, walletCount = 0 }) {
         </div>
         <div className="foot-row">
           <span>API</span>
-          <span>{BASE_URL.replace(/^https?:\/\//, "")}</span>
+          <span>{API_LABEL}</span>
         </div>
       </div>
     </aside>

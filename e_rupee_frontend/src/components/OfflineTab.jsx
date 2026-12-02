@@ -1,23 +1,67 @@
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { api } from "../api";
+import { nowSeconds } from "../offline/cash";
 import {
-  createPayment,
-  loadMessage,
-  newTokenRequest,
-  nowSeconds,
-  pickCoins,
-  signDigest,
-  splitIntoDenominations,
-  verifyOnDevice,
-} from "../offline/cash";
-import { decodePayment, encodePayment } from "../offline/qr";
+  isExpired,
+  loadCoins,
+  makePayment,
+  markSpent,
+  receivePayment,
+  returnCoins,
+  sumCoins,
+  summariseResults,
+  syncPayments,
+} from "../offline/purse";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 const EMPTY_PHONE = { coins: [], inbox: [], airplane: false, lastCheck: null, lastSync: null };
 
-const isExpired = (coin, now) => now > coin.token.expires_at;
-const sum = (coins) => coins.reduce((s, c) => s + c.token.value, 0);
+
+/* ---------------------------------------------------- real-phone card */
+const PHONE_URL = import.meta.env.VITE_PHONE_URL;
+
+function RealPhonesCard() {
+  const [qr, setQr] = useState(null);
+  useEffect(() => {
+    if (!PHONE_URL) return;
+    QRCode.toDataURL(PHONE_URL, { margin: 1, width: 340, color: { dark: "#0b1f3a", light: "#ffffff" } })
+      .then(setQr)
+      .catch(() => {});
+  }, []);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h3>
+          <Icon name="qr" size={18} /> Demo on two real phones
+        </h3>
+        <span className={`tag ${PHONE_URL ? "ok" : "neutral"}`}>{PHONE_URL ? "phone mode on" : "phone mode off"}</span>
+      </div>
+      {PHONE_URL ? (
+        <div className="phone-link">
+          {qr && <img src={qr} alt="Open the e₹ phone wallet" />}
+          <ol>
+            <li>Connect both phones to the same Wi-Fi as this laptop.</li>
+            <li>
+              Scan this code (or open <span className="mono">{PHONE_URL}</span>) and accept the certificate warning
+              (the demo uses a self-signed certificate).
+            </li>
+            <li>Create a wallet on each phone and load some coins while online.</li>
+            <li>Switch both phones to airplane mode, keep the page open, then pay with QR codes.</li>
+            <li>Turn Wi-Fi back on: received payments settle automatically.</li>
+          </ol>
+        </div>
+      ) : (
+        <p className="hint">
+          <Icon name="info" size={14} />
+          Start the demo with <span className="mono">./run.sh phone</span> to serve the wallet to phones on your
+          Wi-Fi over HTTPS. A QR code to open it appears here. On this laptop you can try it at{" "}
+          <a href="#/phone">#/phone</a>.
+        </p>
+      )}
+    </div>
+  );
+}
 
 /* ------------------------------------------------------------------ shell */
 function PhoneShell({ wallet, state, role, onToggleAirplane, children }) {
@@ -78,7 +122,7 @@ function PayerPhone({ wallet, payee, state, config, busy, actions }) {
     <PhoneShell wallet={wallet} state={state} role="Paying phone" onToggleAirplane={actions.toggleAirplane}>
       <section className="phone-section">
         <div className="phone-label">
-          Offline purse <strong>₹{formatINR(sum(usable))}</strong>
+          Offline purse <strong>₹{formatINR(sumCoins(usable))}</strong>
         </div>
         <div className="coin-row">
           {state.coins.length === 0 && <span className="muted-small">No offline coins yet</span>}
@@ -225,7 +269,7 @@ function PayeePhone({ wallet, state, inFlight, busy, actions }) {
                 <Icon name="info" size={12} /> {sync.duplicates} coin(s) were already settled
               </li>
             )}
-            {sync.frauds > 0 && (
+            {sync.frauds.length > 0 && (
               <li className="bad">
                 <Icon name="shield" size={12} /> Double-spend detected: payer identified, you were compensated
               </li>
@@ -280,52 +324,26 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
 
   /* --- payer: load coins (online). The wallet key signs in the browser. */
   function load(amount) {
-    const purse = sum(phone(payer.address).coins.filter((c) => !c.spent && !isExpired(c, nowSeconds())));
-    if (purse + amount > config.load_cap) {
-      toast(`The offline purse is capped at ₹${formatINR(config.load_cap)}`, "error");
-      return;
-    }
     return withBusy(payer.address, "load", async () => {
-      const coins = splitIntoDenominations(amount, config.denominations).map(newTokenRequest);
-      const requests = coins.map((c) => c.request);
-      const { data: info } = await api.getWallet(payer.address);
-      const signature = signDigest(payer.private_key, loadMessage(payer.address, info.next_nonce, requests));
-      const { data } = await api.offlineLoad({ address: payer.address, nonce: info.next_nonce, requests, signature });
-      if (!data.accepted) throw new Error(data.reason);
-      const secretsBySerial = Object.fromEntries(coins.map((c) => [c.request.serial, c.secrets]));
-      updatePhone(payer.address, (p) => ({
-        ...p,
-        coins: [...p.coins, ...data.tokens.map((t) => ({ token: t, secrets: secretsBySerial[t.serial], spent: false }))],
-      }));
+      const fresh = await loadCoins(payer, amount, config, phone(payer.address).coins);
+      updatePhone(payer.address, (p) => ({ ...p, coins: [...p.coins, ...fresh] }));
       await onBalancesChanged();
-      toast(`₹${formatINR(amount)} loaded as ${data.tokens.length} offline coins`, "success");
+      toast(`₹${formatINR(amount)} loaded as ${fresh.length} offline coins`, "success");
     });
   }
 
   /* --- payer: pay offline. No network call anywhere in here. */
   async function pay(amount, tampered) {
-    if (!(amount > 0) || amount % 10) return toast("Pay a multiple of ₹10", "error");
-    if (amount > config.payment_cap)
-      return toast(`Offline payments are capped at ₹${formatINR(config.payment_cap)}`, "error");
-    const now = nowSeconds();
-    const coins = phone(payer.address).coins.filter((c) => !isExpired(c, now));
-    // An honest wallet (secure element) only spends unspent coins. The
-    // tampered wallet deliberately re-uses spent ones: the double-spend attack.
-    const chosen = tampered
-      ? pickCoins(coins.filter((c) => c.spent), amount) || pickCoins(coins, amount)
-      : pickCoins(coins.filter((c) => !c.spent), amount);
-    if (!chosen) return toast(`Can't make exactly ₹${formatINR(amount)} from these coins`, "error");
-
-    const bundle = createPayment(chosen, payee.address, now);
-    const code = encodePayment(bundle);
-    const serials = new Set(chosen.map((c) => c.token.serial));
-    updatePhone(payer.address, (p) => ({
-      ...p,
-      coins: p.coins.map((c) => (serials.has(c.token.serial) ? { ...c, spent: true } : c)),
-    }));
+    let payment;
+    try {
+      payment = makePayment(phone(payer.address).coins, amount, payee.address, config, { tampered });
+    } catch (e) {
+      return toast(e.message, "error");
+    }
+    updatePhone(payer.address, (p) => ({ ...p, coins: markSpent(p.coins, payment.serials) }));
     let qr = null;
     try {
-      qr = await QRCode.toDataURL(code, {
+      qr = await QRCode.toDataURL(payment.code, {
         errorCorrectionLevel: "L",
         margin: 1,
         width: 240,
@@ -334,21 +352,28 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
     } catch {
       qr = null; // too large for one QR: the code is still handed over (NFC in a real phone)
     }
-    setInFlight({ code, qr, total: amount, coins: chosen.length, tampered, to: payee.address });
+    setInFlight({
+      code: payment.code,
+      qr,
+      total: amount,
+      coins: payment.serials.length,
+      tampered,
+      to: payee.address,
+    });
   }
 
   /* --- payee: scan + verify offline */
   function scan() {
     const me = payee.address;
-    let bundle;
-    try {
-      bundle = decodePayment(inFlight.code);
-    } catch {
-      return toast("Unreadable QR code", "error");
-    }
     const p = phone(me);
     const seenSerials = new Set(p.inbox.flatMap((item) => item.bundle.spends.map((s) => s.token.serial)));
-    const result = verifyOnDevice(bundle, { me, issuerPublicKey: config.issuer_public_key, config, seenSerials });
+    let received;
+    try {
+      received = receivePayment(inFlight.code, { me, config, seenSerials });
+    } catch (e) {
+      return toast(e.message, "error");
+    }
+    const { bundle, result } = received;
     updatePhone(me, (ph) => ({
       ...ph,
       lastCheck: { ...result, at: Date.now() },
@@ -360,18 +385,6 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
     } else {
       toast("Payment refused by the receiving phone", "error");
     }
-  }
-
-  function summarise(results) {
-    const settled = results.filter((r) => r.status === "settled");
-    return {
-      at: Date.now(),
-      settled: settled.length,
-      settledTotal: settled.reduce((s, r) => s + r.value, 0),
-      duplicates: results.filter((r) => r.status === "duplicate").length,
-      frauds: results.filter((r) => r.status === "double_spend").length,
-      rejected: results.filter((r) => r.status === "rejected").map((r) => r.reason),
-    };
   }
 
   function recordFrauds(results) {
@@ -386,11 +399,9 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
   function sync() {
     const me = payee.address;
     return withBusy(me, "sync", async () => {
-      const payments = phone(me).inbox.map((item) => item.bundle);
-      const { status, data } = await api.offlineSync(payments);
-      if (status !== 200) throw new Error(data.reason);
-      updatePhone(me, (p) => ({ ...p, inbox: [], lastSync: summarise(data.results) }));
-      recordFrauds(data.results);
+      const results = await syncPayments(phone(me).inbox.map((item) => item.bundle));
+      updatePhone(me, (p) => ({ ...p, inbox: [], lastSync: summariseResults(results) }));
+      recordFrauds(results);
       await onBalancesChanged();
     });
   }
@@ -399,15 +410,13 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
   function returnUnspent() {
     const me = payer.address;
     return withBusy(me, "return", async () => {
-      const now = nowSeconds();
-      const coins = phone(me).coins.filter((c) => !c.spent && !isExpired(c, now));
-      const { status, data } = await api.offlineSync([createPayment(coins, me, now)]);
-      if (status !== 200) throw new Error(data.reason);
-      const back = new Set(data.results.filter((r) => r.status === "settled").map((r) => r.serial));
+      const coins = phone(me).coins;
+      const { results, returned } = await returnCoins(coins, me);
+      const back = new Set(returned);
       updatePhone(me, (p) => ({ ...p, coins: p.coins.filter((c) => !back.has(c.token.serial)) }));
-      recordFrauds(data.results);
+      recordFrauds(results);
       await onBalancesChanged();
-      toast(`₹${formatINR(sum(coins.filter((c) => back.has(c.token.serial))))} returned to the online balance`, "success");
+      toast(`₹${formatINR(sumCoins(coins.filter((c) => back.has(c.token.serial))))} returned to the online balance`, "success");
     });
   }
 
@@ -425,6 +434,8 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
         reveals one point on a secret line hidden in the coin: one point says nothing, but two
         points pin the line down, which is how a double spender gets unmasked when the ledger syncs.
       </PageHeader>
+
+      <RealPhonesCard />
 
       <div className="card">
         <div className="card-head">

@@ -23,6 +23,7 @@ Requirements: Python 3.11+, Node 20+.
 
 ```bash
 ./run.sh          # installs what's missing, starts API (:5000) + console (:5173)
+./run.sh phone    # same, over HTTPS on your Wi-Fi for the two-phone demo
 ./run.sh test     # backend tests, threat report, lint, frontend build
 ```
 
@@ -41,6 +42,46 @@ Environment variables: `ERUPEE_DB_PATH` (ledger file), `ERUPEE_PORT`,
 `ERUPEE_DEBUG=1` (Flask debugger, never on a shared network),
 `ERUPEE_CORS_ORIGINS`, and `VITE_API_URL` for the frontend.
 </details>
+
+## Demo on two real phones (offline payments)
+
+Each phone gets its own wallet and pays the other by QR code with no network.
+
+```bash
+./run.sh phone    # HTTPS on your Wi-Fi; prints the Network URL
+```
+
+1. **Network.** Put the laptop and both phones on the same Wi-Fi. Campus and
+   office Wi-Fi often stop devices from talking to each other. If the phones
+   can't load the page, connect everything to a hotspot instead (ideally a
+   third device's, so the paying phones can still switch to airplane mode).
+2. **Open the wallet** on each phone: scan the QR on the console's **Offline
+   Pay** tab, or open `https://<laptop-ip>:5173/#/phone`. Accept the certificate
+   warning (Chrome: *Advanced → Proceed*; Safari: *Show Details → visit this
+   website*). The demo uses a self-signed certificate because phone browsers only
+   allow the camera on HTTPS pages.
+3. **Set up while online.** Create a wallet on each phone (e.g. *Alice*, *Bob*).
+   On Alice's phone tap **₹1,000** to load offline coins.
+4. **Go offline.** Turn on airplane mode on both phones and keep the page open.
+   Don't reload the page while offline.
+5. **Pay.**
+   - Bob taps **Receive**.
+   - Alice taps **Pay** and scans Bob's code, picks **₹200**, then taps **Show
+     payment QR**. The QR cycles through parts, so hold it steady.
+   - Bob taps **Scan payment**. His phone runs 8 checks with no network and
+     accepts the ₹200. It doesn't learn who Alice is.
+6. **Settle.** Turn Wi-Fi back on. Bob's phone syncs by itself, and the ₹200
+   lands in his account.
+7. **Double-spend (optional).** Open `#/phone` on the laptop as a third wallet
+   (*Carol*). On Alice's phone open **Demo controls** and tick **Tampered
+   wallet**, then pay Carol ₹200 the same way. Carol's phone accepts it too,
+   because offline no phone can know. When Carol syncs, the ledger names Alice
+   and freezes her account, and Alice's phone shows *Account frozen*.
+
+If the live camera won't start (permission, or a browser that refuses camera
+access on self-signed pages), tap **Take a photo instead** and photograph each
+part of the QR, or use **Paste a code**. Phone clocks must be right to within
+5 minutes.
 
 ## Architecture
 
@@ -138,7 +179,7 @@ etc.) for a narrated walkthrough.
 
 ## Testing
 
-- `pytest`: 67 tests covering protocol, ledger, API, offline, hash chain,
+- `pytest`: 68 tests covering protocol, ledger, API, offline, hash chain, QR scanning,
   and **interop**. The interop tests run the browser's crypto under Node and
   check that Python accepts its signatures, proofs, offline coins and Shamir
   shares, and rejects every browser-built attack.
@@ -165,3 +206,6 @@ etc.) for a narrated walkthrough.
   full rewrite; the demo's witness is your browser.
 - **Demo-only endpoints.** `/api/demo/*` and `/api/compliance/officials` exist
   only for the demo.
+- **Phone mode certificate.** Phone mode uses a self-signed HTTPS certificate,
+  and the phone wallet is a web page: it must be opened once online and not
+  reloaded while offline (a real wallet would be an installed app).

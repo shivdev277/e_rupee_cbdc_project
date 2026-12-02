@@ -131,7 +131,7 @@ threat report, and a 36-step headless-Chromium run of the whole console.
 
 Not done (needs repo-owner access or is out of scope):
 - Deleting the stale `ui-polish` remote branch (identical to `main`).
-- Webcam QR scanning for a two-laptop offline demo.
+- ~~Webcam QR scanning~~: done, see the two-phone demo below.
 - Blind issuance for offline coins, and range proofs to hide amounts.
 
 ## Suggested order
@@ -139,3 +139,21 @@ Not done (needs repo-owner access or is out of scope):
 1. Part A (foundation, and offline depends on A2, A4 and A5)
 2. Part B (offline payments)
 3. Part C (polish, README last so it describes the final state)
+
+## Part D: Offline payments on two real phones ✅ done
+
+- `./run.sh phone` serves the production build over HTTPS on the Wi-Fi
+  (self-signed certificate via `@vitejs/plugin-basic-ssl`). The API stays on
+  localhost behind the console's `/api` proxy.
+- `#/phone` is a single-phone wallet: keys made on the phone, load, a receive
+  code, pay by scanning the receiver's code, an animated multi-part payment
+  QR, offline verification checklist, auto-sync on reconnect, a
+  tampered-wallet toggle and a frozen-account banner.
+- Scanner: live camera (`jsqr`), then a photo from the camera app, then a
+  pasted code.
+- Offline wallet logic shared by the console and the phone view
+  (`src/offline/purse.js`).
+- Verified: QR frames render and decode at 300px and 600px (pytest), and a
+  headless three-phone run (Alice, Bob, Carol) where Bob's fake camera reads
+  Alice's animated QR while all phones are offline, followed by auto-sync and
+  double-spend unmasking.

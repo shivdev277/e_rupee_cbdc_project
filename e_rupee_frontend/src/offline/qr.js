@@ -57,3 +57,63 @@ export function decodePayment(text) {
     })),
   };
 }
+
+/* ------------------------------------------------------------------
+ * Receive code: what the payee shows first, so the payer's phone knows
+ * whom to pay (every payment is signed over the payee's address).
+ * ------------------------------------------------------------------ */
+const RECEIVE_PREFIX = "ERA1:";
+
+export function encodeReceive({ address, name }) {
+  return RECEIVE_PREFIX + JSON.stringify({ a: address, n: name || "" });
+}
+
+export function decodeReceive(text) {
+  if (!text.startsWith(RECEIVE_PREFIX)) throw new Error("Not an e₹ receive code");
+  const { a, n } = JSON.parse(text.slice(RECEIVE_PREFIX.length));
+  if (!/^[0-9a-f]{20}$/.test(a)) throw new Error("Malformed receive code");
+  return { address: a, name: n };
+}
+
+/* ------------------------------------------------------------------
+ * Animated multi-part QR. A dense QR shown on one phone and read by
+ * another phone's camera fails easily, so long codes are cut into small
+ * frames ("ERP:2/3:...") that the payer's screen cycles through and the
+ * scanner collects in any order.
+ * ------------------------------------------------------------------ */
+const PART_PREFIX = "ERP:";
+export const FRAME_SIZE = 300; // ~QR version 10: easy for a phone camera to read off a screen
+
+export function toFrames(code, size = FRAME_SIZE) {
+  if (code.length <= size) return [code];
+  const total = Math.ceil(code.length / size);
+  return Array.from({ length: total }, (_, i) => `${PART_PREFIX}${i + 1}/${total}:${code.slice(i * size, (i + 1) * size)}`);
+}
+
+/* Feed every scanned string in; returns { done, code, got, total }. */
+export function createFrameCollector() {
+  let parts = new Map();
+  let total = 0;
+  return {
+    add(text) {
+      if (!text.startsWith(PART_PREFIX)) return { done: true, code: text, got: 1, total: 1 };
+      const m = /^ERP:(\d+)\/(\d+):([\s\S]*)$/.exec(text);
+      if (!m) return { done: false, got: parts.size, total };
+      const [i, n] = [Number(m[1]), Number(m[2])];
+      if (n !== total) {
+        parts = new Map(); // a different payment started: start over
+        total = n;
+      }
+      parts.set(i, m[3]);
+      if (parts.size === total) {
+        const code = Array.from({ length: total }, (_, k) => parts.get(k + 1)).join("");
+        return { done: true, code, got: total, total };
+      }
+      return { done: false, got: parts.size, total };
+    },
+    reset() {
+      parts = new Map();
+      total = 0;
+    },
+  };
+}

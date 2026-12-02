@@ -97,3 +97,19 @@ def test_shamir_shares_cross_languages():
     py_shares = split_secret(private_key_hex_to_int(priv), 3, 5)
     as_json = [{"x": x, "y": str(y)} for x, y in (py_shares[0], py_shares[2], py_shares[4])]
     assert js("shamir_reconstruct", shares=as_json) == priv
+
+
+def test_payment_qr_codes_scan():
+    """
+    Payment QR codes really scan: each payment is cut into small frames,
+    rendered to PNG (as the payer's phone shows them), decoded with the same
+    jsqr scanner the receiver's phone uses, reassembled in reverse order, and
+    compared with the original. Checked at a small (300px) and normal size.
+    """
+    out = subprocess.run(["node", os.path.join(FRONTEND, "scripts", "qr-roundtrip.mjs")],
+                         capture_output=True, text=True, cwd=FRONTEND, check=True)
+    report = json.loads(out.stdout)
+    assert report.pop("receive") is True
+    for name, r in report.items():
+        assert r["version"] <= 11, f"{name}: QR frames too dense for a phone camera"
+        assert r["roundtrip_300px"] and r["roundtrip_600px"], name
