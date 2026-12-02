@@ -66,7 +66,7 @@ DB_PATH = os.environ.get(
 )
 
 # Bump when the table layout changes; older databases are rebuilt.
-_SCHEMA_VERSION = 2
+_SCHEMA_VERSION = 3
 
 
 def _connect(db_path):
@@ -85,15 +85,17 @@ def init_ledger(db_path=DB_PATH):
         (version,) = conn.execute("PRAGMA user_version").fetchone()
         if version != _SCHEMA_VERSION:
             # Demo data only: an old-format ledger is simply rebuilt.
-            conn.execute("DROP TABLE IF EXISTS ledger")
-            conn.execute("DROP TABLE IF EXISTS accounts")
+            for table in ("ledger", "accounts", "meta", "offline_tokens",
+                          "offline_spends", "offline_frauds"):
+                conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS accounts (
                 address     TEXT PRIMARY KEY,
                 public_key  TEXT NOT NULL,
                 balance     INTEGER NOT NULL CHECK (balance >= 0),
-                next_nonce  INTEGER NOT NULL DEFAULT 0
+                next_nonce  INTEGER NOT NULL DEFAULT 0,
+                frozen      INTEGER NOT NULL DEFAULT 0   -- set on proven double-spend
             )
         """)
         conn.execute("""
@@ -101,6 +103,47 @@ def init_ledger(db_path=DB_PATH):
                 commitment  TEXT PRIMARY KEY,
                 status      TEXT NOT NULL,
                 recorded_at REAL NOT NULL
+            )
+        """)
+        # --- Offline payments (Step 11, see ledger/offline_settlement.py) ---
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS meta (
+                key   TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )
+        """)
+        # Issued tokens: NO owner column. The payer's identity exists only
+        # inside the escrow, which opens only on a double-spend.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS offline_tokens (
+                serial      TEXT PRIMARY KEY,
+                value       INTEGER NOT NULL,
+                expires_at  INTEGER NOT NULL,
+                line_I      TEXT NOT NULL,
+                escrow      TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS offline_spends (
+                serial      TEXT PRIMARY KEY,
+                payee       TEXT NOT NULL,
+                timestamp   INTEGER NOT NULL,
+                challenge   TEXT NOT NULL,
+                point       TEXT NOT NULL,
+                settled_at  REAL NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS offline_frauds (
+                id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                serial       TEXT NOT NULL,
+                challenge    TEXT NOT NULL,   -- of the spend that exposed it
+                cheater      TEXT NOT NULL,
+                victim       TEXT NOT NULL,
+                value        INTEGER NOT NULL,
+                compensated  INTEGER NOT NULL,
+                evidence     TEXT NOT NULL,
+                detected_at  REAL NOT NULL
             )
         """)
     finally:
@@ -153,18 +196,20 @@ def mint(address, amount, db_path=DB_PATH):
 
 
 def get_account(address, db_path=DB_PATH):
-    """Returns {address, public_key, balance, next_nonce} or None."""
+    """Returns {address, public_key, balance, next_nonce, frozen} or None."""
     conn = _connect(db_path)
     try:
         row = conn.execute(
-            "SELECT address, public_key, balance, next_nonce FROM accounts WHERE address = ?",
+            "SELECT address, public_key, balance, next_nonce, frozen FROM accounts WHERE address = ?",
             (address,),
         ).fetchone()
     finally:
         conn.close()
     if row is None:
         return None
-    return dict(zip(("address", "public_key", "balance", "next_nonce"), row))
+    account = dict(zip(("address", "public_key", "balance", "next_nonce", "frozen"), row))
+    account["frozen"] = bool(account["frozen"])
+    return account
 
 
 def get_next_nonce(address, db_path=DB_PATH):
@@ -231,12 +276,15 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
     try:
         conn.execute("BEGIN IMMEDIATE")  # take the write lock before reading
         row = conn.execute(
-            "SELECT balance, next_nonce FROM accounts WHERE address = ?", (sender,)
+            "SELECT balance, next_nonce, frozen FROM accounts WHERE address = ?", (sender,)
         ).fetchone()
         if row is None:
             conn.execute("ROLLBACK")
             return False, "REJECTED: unknown sender account", None
-        balance, next_nonce = row
+        balance, next_nonce, frozen = row
+        if frozen:
+            conn.execute("ROLLBACK")
+            return False, "REJECTED: account frozen after a proven offline double-spend", None
 
         if conn.execute("SELECT 1 FROM accounts WHERE address = ?", (receiver,)).fetchone() is None:
             conn.execute("ROLLBACK")
@@ -278,6 +326,21 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
 
     receipt = {"commitment": commitment, "salt": salt.hex(), "tx_hash": tx_digest.hex()}
     return True, f"ACCEPTED: recorded as commitment {commitment[:16]}...", receipt
+
+
+def record_commitment(conn, digest, status):
+    """
+    Adds a salted commitment row inside the caller's open transaction.
+    Used by offline settlement so offline payments appear on the same
+    privacy-preserving ledger. Returns (commitment, salt_hex).
+    """
+    salt = secrets.token_bytes(32)
+    commitment = make_commitment(digest, salt)
+    conn.execute(
+        "INSERT INTO ledger (commitment, status, recorded_at) VALUES (?, ?, ?)",
+        (commitment, status, time.time()),
+    )
+    return commitment, salt.hex()
 
 
 def view_ledger(db_path=DB_PATH):

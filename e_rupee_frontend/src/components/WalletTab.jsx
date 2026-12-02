@@ -88,6 +88,7 @@ export default function WalletTab({ wallets, onCreateWallet, onBalancesChanged }
                 <div className="wallet-head">
                   <span className="avatar">{w.label.match(/\(([A-Z])/)?.[1] || w.label.slice(-1)}</span>
                   <span className="wallet-name">{w.label}</span>
+                  {w.frozen && <span className="tag blocked">frozen: double-spend</span>}
                 </div>
                 <div className="kv">
                   <span className="key-label">Balance</span>

@@ -4,6 +4,7 @@ const TABS = [
   { id: "wallet", label: "Wallet", icon: "wallet" },
   { id: "send", label: "Send", icon: "send" },
   { id: "attack", label: "Attack Demo", icon: "shield" },
+  { id: "offline", label: "Offline Pay", icon: "plane" },
   { id: "ledger", label: "Ledger", icon: "ledger" },
   { id: "recovery", label: "Recovery", icon: "key" },
   { id: "compliance", label: "Compliance", icon: "scale" },

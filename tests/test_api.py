@@ -101,3 +101,46 @@ def test_mint(client):
     res = client.post("/api/wallet/mint", json={"address": alice["address"], "amount": 1000})
     assert res.get_json()["balance"] == DEMO_INITIAL_BALANCE + 1000
     assert client.post("/api/wallet/mint", json={"address": alice["address"], "amount": -1}).status_code == 400
+
+
+# ----------------------------------------------------------------------
+# Offline payments over HTTP
+# ----------------------------------------------------------------------
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "offline"))
+import offline_cash as oc  # noqa: E402
+
+
+def _http_load(client, wallet, amount):
+    info = client.get(f"/api/wallet/{wallet['address']}").get_json()
+    pairs = [oc.new_token_request(v) for v in oc.split_into_denominations(amount)]
+    requests = [r for r, _ in pairs]
+    sig = oc.sign_digest(wallet["private_key"], oc.load_message(wallet["address"], info["next_nonce"], requests))
+    data = client.post("/api/offline/load", json={
+        "address": wallet["address"], "nonce": info["next_nonce"], "requests": requests, "signature": sig,
+    }).get_json()
+    return data, list(zip(data["tokens"], [s for _, s in pairs]))
+
+
+def test_offline_double_spend_over_http(client):
+    import time
+    config = client.get("/api/offline/config").get_json()
+    assert config["payment_cap"] == oc.PAYMENT_CAP and len(config["issuer_public_key"]) == 66
+
+    alice, bob, carol = _wallet(client), _wallet(client), _wallet(client)
+    data, coins = _http_load(client, alice, 500)
+    assert data["accepted"], data["reason"]
+    assert data["balance"] == DEMO_INITIAL_BALANCE - 500
+
+    hundred = [c for c in coins if c[0]["value"] == 100][:1]
+    now = int(time.time())
+    to_bob = oc.create_payment(hundred, bob["address"], now)
+    to_carol = oc.create_payment(hundred, carol["address"], now + 1)
+
+    r1 = client.post("/api/offline/sync", json={"payments": [to_bob]}).get_json()["results"]
+    r2 = client.post("/api/offline/sync", json={"payments": [to_carol]}).get_json()["results"]
+    assert r1[0]["status"] == "settled"
+    assert r2[0]["status"] == "double_spend" and r2[0]["cheater"] == alice["address"]
+
+    assert client.get(f"/api/wallet/{alice['address']}").get_json()["frozen"] is True
+    assert any(f["cheater"] == alice["address"] for f in client.get("/api/offline/frauds").get_json())
+    assert client.post("/api/offline/sync", json={"payments": "nope"}).status_code == 400

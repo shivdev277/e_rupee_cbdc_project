@@ -50,6 +50,11 @@ export const api = {
   // Attack demo endpoints: tamper, forge-signature, spoof-sender,
   // forge-proof, reuse-proof, replay, overspend
   attack: (name, payload) => post(`/api/attack/${name}`, payload),
+
+  // Offline payments: only load and sync touch the network
+  offlineConfig: () => request("/api/offline/config"),
+  offlineLoad: (body) => post("/api/offline/load", body),
+  offlineSync: (payments) => post("/api/offline/sync", { payments }),
 };
 
 // The payload every payment and attack endpoint expects for a sender wallet.

@@ -32,7 +32,7 @@ Decisions made along the way:
 - **Compliance packages are keyed by ledger commitment**, so the regulator
   picks a ledger row to unlock. The Ledger tab tags sealed rows.
 
-## Part B: Novelty: offline payments
+## Part B: Novelty: offline payments ✅ done
 
 ### The story for the audience
 
@@ -85,23 +85,39 @@ without trusted hardware, only *deterred and detected*. Real systems combine
 caps, secure elements and detection. We simulate the secure element as a
 monotonic counter in the wallet.
 
-### Implementation implications
+### What was built
 
-- **Crypto moves into the browser** (`@noble/secp256k1`, `@noble/hashes`),
-  because offline verification can't call the server. This also fixes the
-  "private keys are sent to the server" demo compromise.
-- Backend: `offline/` module (issue tokens, settle, detect double spend,
-  recover ID), with endpoints `POST /api/offline/load` and
-  `POST /api/offline/sync`.
-- Frontend: a new **Offline** tab with two phone mock-ups side by side, each
-  with an airplane-mode toggle (blocks API calls), a real QR code passed between
-  them (and optional webcam scan for a two-laptop demo), a sync button, and a
-  "double-spend while offline" attack that ends with the ledger revealing
-  "Double spender: Wallet A (Alice)".
-- Tests: offline verify, tampered token, expired token, over-cap, and
-  double-spend identity recovery.
+| Piece | Where |
+|---|---|
+| Protocol maths (tokens, line points, escrow, recovery) | `offline/offline_cash.py` |
+| Load / sync / double-spend handling, account freeze, victim compensation | `ledger/offline_settlement.py` |
+| Browser wallet + offline verifier (same protocol, byte-identical) | `e_rupee_frontend/src/offline/cash.js` |
+| Compact QR encoding | `e_rupee_frontend/src/offline/qr.js` |
+| Offline tab: two phones, airplane mode, QR, checklist, sync, fraud evidence | `e_rupee_frontend/src/components/OfflineTab.jsx` |
+| API: `GET /api/offline/config`, `POST /api/offline/load`, `POST /api/offline/sync`, `GET /api/offline/frauds` | `api/app.py` |
+| Tests: protocol + ledger (`test_offline.py`), JS-vs-Python interop run under Node (`test_offline_interop.py`), HTTP (`test_api.py`) | `tests/` |
+
+Refinements to the design above, made while building:
+- **Identity escrow instead of "ID on the line".** The line's intercept `m` is
+  random per coin. At load, the issuer seals the payer's address so it can
+  only be opened with `m` (ElGamal-style, key = H(r·m·G), r discarded). The
+  issuance table has no owner column at all.
+- **One-time spend key per coin**, so the payee never learns the payer's
+  address and deposits can't be linked to each other.
+- **Consequences of a proven double-spend:** the cheater's account is frozen
+  (online and offline), and the second payee is compensated from it.
+- **Low-S signatures on the Python side**, because the browser library
+  rejects high-S signatures (found while testing the interop).
+- Offline load signing happens in the browser, so the wallet's private key
+  never leaves it for this flow. **Online Send still signs on the server**;
+  moving it client-side is a Part C item.
+- Not done: webcam QR scanning for a two-laptop demo (scanning is simulated
+  in one browser by decoding the same QR payload).
 
 ## Part C: Demo polish
+
+- **Move online Send signing into the browser** (reuse `src/offline/cash.js` helpers),
+  so private keys never reach the API at all.
 
 - **Ledger hash chain** + "verify chain" button + a "tamper with the DB" attack
   that turns the chain red. Very visual.

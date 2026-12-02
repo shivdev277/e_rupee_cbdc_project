@@ -7,6 +7,7 @@ import LedgerTab from "./components/LedgerTab";
 import RecoveryTab from "./components/RecoveryTab";
 import ComplianceTab from "./components/ComplianceTab";
 import AttackTab from "./components/AttackTab";
+import OfflineTab from "./components/OfflineTab";
 import { Icon, ToastProvider } from "./components/ui";
 
 const WALLET_LABELS = ["Wallet A (Alice)", "Wallet B (Bob)", "Wallet C", "Wallet D", "Wallet E"];
@@ -82,6 +83,11 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("wallet");
   const [wallets, setWallets] = useState([]);
   const [pendingCommitment, setPendingCommitment] = useState("");
+  // Offline phones (coins, inbox, airplane mode) per wallet address, and the
+  // RBI issuer config they cached while online. Lifted here so it survives
+  // switching tabs.
+  const [offlinePhones, setOfflinePhones] = useState({});
+  const [offlineConfig, setOfflineConfig] = useState(null);
   const backend = useBackendStatus();
   const [theme, toggleTheme] = useTheme();
 
@@ -97,13 +103,17 @@ export default function App() {
       wallets.map((w) =>
         api
           .getWallet(w.address)
-          .then(({ status, data }) => (status === 200 ? [w.address, data.balance] : null))
+          .then(({ status, data }) => (status === 200 ? [w.address, data] : null))
           .catch(() => null)
       )
     );
     const byAddress = Object.fromEntries(updates.filter(Boolean));
     setWallets((prev) =>
-      prev.map((w) => (w.address in byAddress ? { ...w, balance: byAddress[w.address] } : w))
+      prev.map((w) =>
+        w.address in byAddress
+          ? { ...w, balance: byAddress[w.address].balance, frozen: byAddress[w.address].frozen }
+          : w
+      )
     );
   }
 
@@ -133,6 +143,16 @@ export default function App() {
             {activeTab === "recovery" && <RecoveryTab wallets={wallets} />}
             {activeTab === "compliance" && <ComplianceTab pendingCommitment={pendingCommitment} />}
             {activeTab === "attack" && <AttackTab wallets={wallets} onBalancesChanged={refreshBalances} />}
+            {activeTab === "offline" && (
+              <OfflineTab
+                wallets={wallets}
+                offline={offlinePhones}
+                setOffline={setOfflinePhones}
+                config={offlineConfig}
+                setConfig={setOfflineConfig}
+                onBalancesChanged={refreshBalances}
+              />
+            )}
           </div>
         </main>
       </div>

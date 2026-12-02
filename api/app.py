@@ -31,6 +31,12 @@ ENDPOINTS PROVIDED:
     POST /api/compliance/decrypt   -> decrypt a stored disclosure package
                                        using a regulator key (Step 7)
     POST /api/attack/<name>        -> run a real attack against the pipeline
+    GET  /api/offline/config       -> RBI issuer public key + offline limits
+                                       (phones cache this while online)
+    POST /api/offline/load         -> balance -> signed offline tokens (Step 11)
+    POST /api/offline/sync         -> settle offline payments; detects and
+                                       unmasks double spenders
+    GET  /api/offline/frauds       -> proven double-spends, with evidence
 
 NOTE ON SECURITY IN THIS DEMO:
 For simplicity, private keys are passed through the API rather than
@@ -48,6 +54,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "..", "wallet"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "zkp"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "ledger"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "compliance"))
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "offline"))
 
 from flask import Flask, request, jsonify
 from flask_cors import CORS
@@ -67,6 +74,8 @@ from aml_module import (
     generate_regulator_key, requires_disclosure,
     create_disclosure_package, decrypt_disclosure_package,
 )
+import offline_cash
+from offline_settlement import get_issuer_keys, load_offline, settle_payments, list_frauds
 
 app = Flask(__name__)
 CORS(app)  # allows the React dev server (a different port) to call this API
@@ -158,6 +167,7 @@ def api_wallet_info(address):
         "address": account["address"],
         "balance": account["balance"],
         "next_nonce": account["next_nonce"],
+        "frozen": account["frozen"],
     })
 
 
@@ -469,6 +479,51 @@ def attack_overspend():
     accepted, reason, _ = submit_transaction(tx, signature, f["sender_public_key"], proof)
     return _attack_result("overspend", accepted, reason,
                           transaction=tx, balance=f["account"]["balance"])
+
+
+# ----------------------------------------------------------------------
+# OFFLINE PAYMENTS (Step 11). The wallet's private keys never reach these
+# endpoints: the browser builds and signs everything itself.
+# ----------------------------------------------------------------------
+@app.route("/api/offline/config", methods=["GET"])
+def api_offline_config():
+    _, issuer_public_key = get_issuer_keys()
+    return jsonify({
+        "issuer_public_key": issuer_public_key,
+        "denominations": list(offline_cash.DENOMINATIONS),
+        "load_cap": offline_cash.LOAD_CAP,
+        "payment_cap": offline_cash.PAYMENT_CAP,
+        "token_validity_seconds": offline_cash.TOKEN_VALIDITY_SECONDS,
+    })
+
+
+@app.route("/api/offline/load", methods=["POST"])
+def api_offline_load():
+    """
+    Body: { "address", "nonce", "requests": [{serial, value, spend_pub,
+            line_I, line_A}, ...], "signature" }  -- signed by the wallet key
+    """
+    data = _json()
+    address = _str_field(data, "address")
+    accepted, reason, tokens = load_offline(
+        address, data.get("nonce"), data.get("requests"), _str_field(data, "signature"))
+    account = get_account(address)
+    return jsonify({"accepted": accepted, "reason": reason, "tokens": tokens,
+                    "balance": account["balance"] if account else None})
+
+
+@app.route("/api/offline/sync", methods=["POST"])
+def api_offline_sync():
+    """Body: { "payments": [ {payee, timestamp, spends: [...]}, ... ] }"""
+    payments = _json().get("payments")
+    if not isinstance(payments, list):
+        raise BadRequest("payments must be a list")
+    return jsonify({"results": settle_payments(payments)})
+
+
+@app.route("/api/offline/frauds", methods=["GET"])
+def api_offline_frauds():
+    return jsonify(list_frauds())
 
 
 if __name__ == "__main__":
