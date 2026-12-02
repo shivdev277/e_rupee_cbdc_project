@@ -27,6 +27,9 @@ ENDPOINTS PROVIDED:
     POST /api/transaction/submit   -> verify a signed + ZK-proven transaction
                                        and record it (Steps 4, 5, 6)
     GET  /api/ledger               -> view the ledger's stored commitments
+    GET  /api/ledger/verify        -> recompute the ledger's hash chain
+    POST /api/demo/tamper-ledger   -> DEMO ONLY: insider edits the database
+    POST /api/demo/restore-ledger  -> DEMO ONLY: undo the insider's edits
     GET  /api/compliance/regulator-key
                                     -> DEMO ONLY: exposes the regulator's
                                        key so a presentation can show the
@@ -58,7 +61,7 @@ from flask_cors import CORS
 from key_generation import load_public_key
 from mock_ledger import (
     init_ledger, reset_ledger, register_account, mint, get_account,
-    submit_transaction, view_ledger,
+    submit_transaction, view_chain, verify_chain, tamper_ledger, restore_chain,
 )
 from aml_module import (
     generate_regulator_key, requires_disclosure,
@@ -85,6 +88,10 @@ _REGULATOR_KEY = generate_regulator_key()
 # In-memory store of disclosure packages, keyed by the ledger commitment, so
 # a regulator can pick a ledger row and "unlock" it.
 _disclosure_packages = {}
+
+# DEMO: the ledger as it was before the first insider attack, so the
+# presenter can undo the tampering and show the next attack.
+_ledger_backup = None
 
 
 # ----------------------------------------------------------------------
@@ -148,8 +155,10 @@ def api_reset_demo():
     DEMO ONLY: wipe the sandbox ledger (accounts, entries, offline coins) so a
     presentation can start clean. Obviously never part of a real system.
     """
+    global _ledger_backup
     reset_ledger()
     _disclosure_packages.clear()
+    _ledger_backup = None
     return jsonify({"reset": True})
 
 
@@ -255,12 +264,46 @@ def api_submit_transaction():
 
 @app.route("/api/ledger", methods=["GET"])
 def api_view_ledger():
-    """Returns everything the RBI ledger actually stores -- commitments only."""
+    """Returns everything the RBI ledger actually stores -- commitments only, chained."""
     return jsonify([
-        {"commitment": c, "status": s, "recorded_at": t,
-         "has_disclosure": c in _disclosure_packages}
-        for c, s, t in view_ledger()
+        {**row, "has_disclosure": row["commitment"] in _disclosure_packages}
+        for row in view_chain()
     ])
+
+
+@app.route("/api/ledger/verify", methods=["GET"])
+def api_verify_ledger():
+    """Recomputes the whole hash chain: {ok, length, head, broken_at, reason}."""
+    return jsonify(verify_chain())
+
+
+@app.route("/api/demo/tamper-ledger", methods=["POST"])
+def api_tamper_ledger():
+    """
+    DEMO ONLY: simulate a malicious insider editing the database directly.
+    Body: { "mode": "edit" | "delete" | "rewrite" }
+    """
+    global _ledger_backup
+    mode = _str_field(_json(), "mode")
+    before = view_chain()
+    try:
+        seq = tamper_ledger(mode)
+    except ValueError as e:
+        raise BadRequest(str(e)) from None
+    if _ledger_backup is None:
+        _ledger_backup = before
+    return jsonify({"mode": mode, "seq": seq})
+
+
+@app.route("/api/demo/restore-ledger", methods=["POST"])
+def api_restore_ledger():
+    """DEMO ONLY: undo insider tampering (restore the pre-attack rows)."""
+    global _ledger_backup
+    if _ledger_backup is None:
+        raise BadRequest("Nothing to restore: the ledger has not been tampered with")
+    restore_chain(_ledger_backup)
+    _ledger_backup = None
+    return jsonify({"restored": True})
 
 
 # ----------------------------------------------------------------------

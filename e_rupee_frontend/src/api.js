@@ -36,6 +36,9 @@ export const api = {
   submitTransaction: (body) => post("/api/transaction/submit", body),
 
   getLedger: () => request("/api/ledger"),
+  verifyLedger: () => request("/api/ledger/verify"),
+  tamperLedger: (mode) => post("/api/demo/tamper-ledger", { mode }),
+  restoreLedger: () => post("/api/demo/restore-ledger"),
 
   getRegulatorKey: () => request("/api/compliance/regulator-key"),
 

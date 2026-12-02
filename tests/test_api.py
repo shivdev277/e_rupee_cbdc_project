@@ -216,3 +216,20 @@ def test_demo_reset_wipes_ledger(client):
     assert client.post("/api/demo/reset").get_json() == {"reset": True}
     assert client.get("/api/ledger").get_json() == []
     assert client.get(f"/api/wallet/{alice['address']}").status_code == 404
+
+
+def test_ledger_chain_endpoints(client):
+    alice, bob = _wallet(client), _wallet(client)
+    for amount in (1, 2, 3):
+        _submit(client, _submission(_honest_tx(client, alice, bob, amount), alice["private_key"], alice["public_key"]))
+    rows = client.get("/api/ledger").get_json()
+    assert {"seq", "prev_hash", "entry_hash"} <= set(rows[0])
+    assert client.get("/api/ledger/verify").get_json()["ok"]
+    assert client.post("/api/demo/tamper-ledger", json={"mode": "bogus"}).status_code == 400
+    assert client.post("/api/demo/tamper-ledger", json={"mode": "edit"}).status_code == 200
+    assert client.get("/api/ledger/verify").get_json()["ok"] is False
+    assert client.post("/api/demo/tamper-ledger", json={"mode": "delete"}).status_code == 200
+    assert client.post("/api/demo/restore-ledger").get_json() == {"restored": True}
+    assert client.get("/api/ledger/verify").get_json()["ok"]
+    assert client.post("/api/demo/restore-ledger").status_code == 400
+    client.post("/api/demo/reset")

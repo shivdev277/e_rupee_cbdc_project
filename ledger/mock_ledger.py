@@ -66,7 +66,7 @@ DB_PATH = os.environ.get(
 )
 
 # Bump when the table layout changes; older databases are rebuilt.
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 
 def _connect(db_path):
@@ -100,9 +100,12 @@ def init_ledger(db_path=DB_PATH):
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ledger (
-                commitment  TEXT PRIMARY KEY,
+                seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+                commitment  TEXT NOT NULL UNIQUE,
                 status      TEXT NOT NULL,
-                recorded_at REAL NOT NULL
+                recorded_at REAL NOT NULL,
+                prev_hash   TEXT NOT NULL,   -- entry_hash of the row before
+                entry_hash  TEXT NOT NULL    -- H(prev_hash, seq, commitment, status, time)
             )
         """)
         # --- Offline payments (Step 11, see ledger/offline_settlement.py) ---
@@ -313,8 +316,6 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
             return False, ("REJECTED: insufficient funds "
                            "(cannot spend more than the balance)"), None
 
-        salt = secrets.token_bytes(32)
-        commitment = make_commitment(tx_digest, salt)
         conn.execute(
             "UPDATE accounts SET balance = balance - ?, next_nonce = next_nonce + 1 WHERE address = ?",
             (amount, sender),
@@ -322,10 +323,7 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
         conn.execute(
             "UPDATE accounts SET balance = balance + ? WHERE address = ?", (amount, receiver)
         )
-        conn.execute(
-            "INSERT INTO ledger (commitment, status, recorded_at) VALUES (?, ?, ?)",
-            (commitment, "VALID", time.time()),
-        )
+        commitment, salt_hex = record_commitment(conn, tx_digest, "VALID")
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:
@@ -334,21 +332,44 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
     finally:
         conn.close()
 
-    receipt = {"commitment": commitment, "salt": salt.hex(), "tx_hash": tx_digest.hex()}
+    receipt = {"commitment": commitment, "salt": salt_hex, "tx_hash": tx_digest.hex()}
     return True, f"ACCEPTED: recorded as commitment {commitment[:16]}...", receipt
+
+
+# ----------------------------------------------------------------------
+# HASH CHAIN: makes the ledger tamper-EVIDENT.
+# Each row stores the hash of the row before it, so editing or deleting any
+# row breaks every link after it. One honest caveat (shown in the demo):
+# whoever controls the database can also recompute every later hash, so a
+# chain only protects history if its head hash is ALSO held somewhere the
+# insider can't reach -- other banks, auditors, or (in the demo) the
+# browser's witnessed checkpoint.
+# ----------------------------------------------------------------------
+GENESIS_HASH = "0" * 64
+
+
+def entry_hash(prev_hash, seq, commitment, status, recorded_at):
+    return hashlib.sha256(
+        f"{prev_hash}|{seq}|{commitment}|{status}|{recorded_at!r}".encode()
+    ).hexdigest()
 
 
 def record_commitment(conn, digest, status):
     """
-    Adds a salted commitment row inside the caller's open transaction.
-    Used by offline settlement so offline payments appear on the same
-    privacy-preserving ledger. Returns (commitment, salt_hex).
+    Appends a salted commitment row to the chain, inside the caller's open
+    transaction (which already holds the write lock, so the chain can't
+    fork). Returns (commitment, salt_hex).
     """
     salt = secrets.token_bytes(32)
     commitment = make_commitment(digest, salt)
+    last = conn.execute("SELECT seq, entry_hash FROM ledger ORDER BY seq DESC LIMIT 1").fetchone()
+    seq, prev = (last[0] + 1, last[1]) if last else (1, GENESIS_HASH)
+    recorded_at = time.time()
     conn.execute(
-        "INSERT INTO ledger (commitment, status, recorded_at) VALUES (?, ?, ?)",
-        (commitment, status, time.time()),
+        "INSERT INTO ledger (seq, commitment, status, recorded_at, prev_hash, entry_hash) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (seq, commitment, status, recorded_at, prev,
+         entry_hash(prev, seq, commitment, status, recorded_at)),
     )
     return commitment, salt.hex()
 
@@ -361,10 +382,109 @@ def view_ledger(db_path=DB_PATH):
     conn = _connect(db_path)
     try:
         return conn.execute(
-            "SELECT commitment, status, recorded_at FROM ledger ORDER BY recorded_at"
+            "SELECT commitment, status, recorded_at FROM ledger ORDER BY seq"
         ).fetchall()
     finally:
         conn.close()
+
+
+def view_chain(db_path=DB_PATH):
+    """The ledger with its chain fields, as dicts."""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            "SELECT seq, commitment, status, recorded_at, prev_hash, entry_hash FROM ledger ORDER BY seq"
+        ).fetchall()
+    finally:
+        conn.close()
+    keys = ("seq", "commitment", "status", "recorded_at", "prev_hash", "entry_hash")
+    return [dict(zip(keys, r)) for r in rows]
+
+
+def verify_chain(db_path=DB_PATH):
+    """
+    Recomputes every link. Returns {ok, length, head, broken_at, reason}.
+    broken_at is the seq of the first row whose link doesn't check out.
+    """
+    prev = GENESIS_HASH
+    rows = view_chain(db_path)
+    for expected_seq, row in enumerate(rows, start=1):
+        if row["prev_hash"] != prev:
+            return {"ok": False, "length": len(rows), "head": None, "broken_at": row["seq"],
+                    "reason": f"entry #{row['seq']} does not link to the entry before it "
+                              f"(a row was deleted or altered)"}
+        if row["entry_hash"] != entry_hash(prev, row["seq"], row["commitment"], row["status"], row["recorded_at"]):
+            return {"ok": False, "length": len(rows), "head": None, "broken_at": row["seq"],
+                    "reason": f"entry #{row['seq']} was modified after it was recorded"}
+        if row["seq"] != expected_seq:
+            return {"ok": False, "length": len(rows), "head": None, "broken_at": row["seq"],
+                    "reason": f"entry #{expected_seq} is missing"}
+        prev = row["entry_hash"]
+    return {"ok": True, "length": len(rows), "head": prev, "broken_at": None, "reason": None}
+
+
+def restore_chain(rows, db_path=DB_PATH):
+    """DEMO ONLY: put back ledger rows saved by view_chain() (undo an insider attack)."""
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("DELETE FROM ledger")
+        conn.executemany(
+            "INSERT INTO ledger (seq, commitment, status, recorded_at, prev_hash, entry_hash) "
+            "VALUES (:seq, :commitment, :status, :recorded_at, :prev_hash, :entry_hash)",
+            rows,
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+
+def tamper_ledger(mode, db_path=DB_PATH):
+    """
+    DEMO ONLY: what a malicious insider with database access might do.
+        edit    -- replace a middle row's commitment with a forged one
+        delete  -- remove a middle row
+        rewrite -- edit a row AND recompute every later hash so the chain
+                   still verifies internally (only an external witness of
+                   the old hashes can catch this)
+    Returns the seq of the row attacked.
+    """
+    rows = view_chain(db_path)
+    if len(rows) < 2:
+        raise ValueError("need at least 2 ledger entries to tamper with")
+    target = rows[len(rows) // 2 - 1] if len(rows) > 2 else rows[0]
+    forged = secrets.token_hex(32)
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if mode == "edit":
+            conn.execute("UPDATE ledger SET commitment = ? WHERE seq = ?", (forged, target["seq"]))
+        elif mode == "delete":
+            conn.execute("DELETE FROM ledger WHERE seq = ?", (target["seq"],))
+        elif mode == "rewrite":
+            prev = target["prev_hash"]
+            for row in rows[rows.index(target):]:
+                commitment = forged if row["seq"] == target["seq"] else row["commitment"]
+                new_hash = entry_hash(prev, row["seq"], commitment, row["status"], row["recorded_at"])
+                conn.execute(
+                    "UPDATE ledger SET commitment = ?, prev_hash = ?, entry_hash = ? WHERE seq = ?",
+                    (commitment, prev, new_hash, row["seq"]),
+                )
+                prev = new_hash
+        else:
+            raise ValueError("mode must be edit, delete or rewrite")
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+    return target["seq"]
 
 
 # ----------------------------------------------------------------------

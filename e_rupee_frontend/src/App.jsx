@@ -12,7 +12,7 @@ import { Icon, ToastProvider } from "./components/ui";
 import { clearStored, usePersistentState } from "./usePersistentState";
 
 const WALLET_LABELS = ["Wallet A (Alice)", "Wallet B (Bob)", "Wallet C (Carol)", "Wallet D", "Wallet E"];
-const STORED_KEYS = ["tab", "wallets", "offline-phones", "offline-config"];
+const STORED_KEYS = ["tab", "wallets", "offline-phones", "offline-config", "ledger-witness"];
 
 function useBackendStatus() {
   const [status, setStatus] = useState("checking");
