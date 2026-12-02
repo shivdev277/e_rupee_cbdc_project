@@ -48,4 +48,29 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ tx_hash: txHash, regulator_key: regulatorKey }),
     }),
+
+  // Attack demo endpoints
+  attackTamper: (payload) =>
+    request("/api/attack/tamper", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  attackForgeSignature: (payload) =>
+    request("/api/attack/forge-signature", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  attackForgeProof: (payload) =>
+    request("/api/attack/forge-proof", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  attackReplay: (payload) =>
+    request("/api/attack/replay", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

@@ -225,6 +225,153 @@ def api_decrypt_disclosure():
         return jsonify({"success": False, "reason": "Decryption failed - wrong key"}), 403
 
 
+# ----------------------------------------------------------------------
+# ATTACK DEMO ENDPOINTS
+# Each performs a REAL attack against the REAL signing/proof/ledger
+# pipeline and returns which stage caught it. Built for live demos.
+# ----------------------------------------------------------------------
+
+def _common_payload_fields(data):
+    return {
+        "sender_private_key": data["sender_private_key"],
+        "sender_public_key": data["sender_public_key"],
+        "sender_zkp_secret": int(data["sender_zkp_secret"]),
+        "sender_zkp_public": int(data["sender_zkp_public"]),
+        "sender_address": data["sender_address"],
+        "receiver_address": data["receiver_address"],
+        "amount": data["amount"],
+    }
+
+
+@app.route("/api/attack/tamper", methods=["POST"])
+def attack_tamper():
+    """
+    MITM-style attack: a legitimate transaction is signed correctly,
+    then an attacker changes the amount AFTER signing, before it
+    reaches the ledger. The original signature no longer matches the
+    tampered data, so the ledger's verify step rejects it.
+    """
+    data = request.get_json()
+    f = _common_payload_fields(data)
+
+    original_tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+    signature = sign_transaction(original_tx, f["sender_private_key"])
+    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
+
+    tampered_tx = dict(original_tx)
+    tampered_tx["amount"] = f["amount"] * 100  # attacker inflates the amount
+
+    accepted, reason = submit_transaction(
+        tampered_tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
+    )
+
+    return jsonify({
+        "attack": "tamper",
+        "stage_reached": "verify",
+        "original_transaction": original_tx,
+        "tampered_transaction": tampered_tx,
+        "accepted": accepted,
+        "reason": reason,
+    })
+
+
+@app.route("/api/attack/forge-signature", methods=["POST"])
+def attack_forge_signature():
+    """
+    Impersonation attack: an attacker, who does NOT have the sender's
+    private key, signs the transaction with their OWN key instead, but
+    claims to be the sender. The ledger verifies the signature against
+    the sender's real public key and rejects it.
+    """
+    data = request.get_json()
+    f = _common_payload_fields(data)
+
+    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+
+    attacker_priv, attacker_pub, attacker_addr = generate_wallet()
+    forged_signature = sign_transaction(tx, attacker_priv)
+
+    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
+
+    accepted, reason = submit_transaction(
+        tx, forged_signature, f["sender_public_key"], f["sender_zkp_public"], proof
+    )
+
+    return jsonify({
+        "attack": "forge-signature",
+        "stage_reached": "verify",
+        "transaction": tx,
+        "attacker_address": attacker_addr,
+        "accepted": accepted,
+        "reason": reason,
+    })
+
+
+@app.route("/api/attack/forge-proof", methods=["POST"])
+def attack_forge_proof():
+    """
+    Forged zero-knowledge proof: the transaction is signed correctly
+    (genuine signature), but instead of a real ZK proof, random guessed
+    numbers are submitted as if they were one. The ledger's proof check
+    rejects it.
+    """
+    import random
+    data = request.get_json()
+    f = _common_payload_fields(data)
+
+    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+    signature = sign_transaction(tx, f["sender_private_key"])
+
+    fake_proof = {"t": random.randrange(1, 2**256), "s": random.randrange(1, 2**256)}
+
+    accepted, reason = submit_transaction(
+        tx, signature, f["sender_public_key"], f["sender_zkp_public"], fake_proof
+    )
+
+    return jsonify({
+        "attack": "forge-proof",
+        "stage_reached": "verify",
+        "transaction": tx,
+        "accepted": accepted,
+        "reason": reason,
+    })
+
+
+@app.route("/api/attack/replay", methods=["POST"])
+def attack_replay():
+    """
+    Double-spend / replay attack: a genuine, valid transaction is
+    submitted once (and accepted), then the EXACT same transaction,
+    signature, and proof are submitted again, simulating an attacker
+    replaying a captured payment. The ledger's duplicate check catches
+    the second attempt.
+    """
+    data = request.get_json()
+    f = _common_payload_fields(data)
+
+    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+    signature = sign_transaction(tx, f["sender_private_key"])
+    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
+
+    first_accepted, first_reason = submit_transaction(
+        tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
+    )
+    second_accepted, second_reason = submit_transaction(
+        tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
+    )
+
+    return jsonify({
+        "attack": "replay",
+        "stage_reached": "verify",
+        "transaction": tx,
+        "first_attempt": {"accepted": first_accepted, "reason": first_reason},
+        "second_attempt": {"accepted": second_accepted, "reason": second_reason},
+        "accepted": second_accepted,
+        "reason": second_reason,
+    })
+
+
+
 if __name__ == "__main__":
     print("=" * 60)
     print("e-Rupee Cybersecurity Framework - API server")
