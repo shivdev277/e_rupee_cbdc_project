@@ -95,7 +95,7 @@ export default function SendTab({ wallets, onDisclosureCreated, onBalancesChange
           {amount && (
             <span className={`tag ${willFlag ? "flagged" : "private"}`}>
               <Icon name={willFlag ? "lock" : "shield"} size={12} />
-              {willFlag ? "Will trigger AML disclosure" : "Will stay private"}
+              {willFlag ? "Will trigger AML disclosure" : "Private if under the 24h limit"}
             </span>
           )}
         </div>
@@ -150,7 +150,8 @@ export default function SendTab({ wallets, onDisclosureCreated, onBalancesChange
         <p className="hint">
           <Icon name="info" size={14} />
           Amounts of ₹2,00,000 or more are sealed into an encrypted disclosure package
-          (see the Compliance tab) instead of staying fully private.
+          (see the Compliance tab) instead of staying fully private. So are smaller payments
+          once a wallet's 24-hour total passes ₹2,00,000, which stops splitting a big payment up.
         </p>
 
         <Pipeline status={pipeline} />
@@ -173,6 +174,13 @@ export default function SendTab({ wallets, onDisclosureCreated, onBalancesChange
                 )}
               </span>
               {result.reason}
+              {result.disclosure_reason === "structuring" && (
+                <div style={{ marginTop: 8 }}>
+                  <strong>Split payments detected:</strong> this wallet has now sent ₹
+                  {formatINR(result.window_total)} in 24 hours, over the ₹2,00,000 limit, so this
+                  payment was sealed for the regulator even though it is small on its own.
+                </div>
+              )}
               {result.requires_disclosure && result.commitment && (
                 <div style={{ marginTop: 8 }}>
                   Disclosure package for ledger entry <Hash value={result.commitment} /> is

@@ -93,13 +93,20 @@ def test_large_payment_creates_unlockable_disclosure(client):
     data = _submit(client, _submission(tx, alice["private_key"], alice["public_key"])).get_json()
     assert data["accepted"] and data["requires_disclosure"]
 
-    key = client.get("/api/compliance/regulator-key").get_json()["regulator_key"]
-    ok = client.post("/api/compliance/decrypt", json={"commitment": data["commitment"], "regulator_key": key})
-    assert ok.status_code == 200 and ok.get_json()["transaction"]["amount"] == 250_000
+    board = client.get("/api/compliance/officials").get_json()
+    assert board["quorum"] == 3 and len(board["officials"]) == 5
+    shares = [o["share"] for o in board["officials"]]
 
-    wrong = client.post("/api/compliance/decrypt",
-                        json={"commitment": data["commitment"], "regulator_key": "00" * 32})
-    assert wrong.status_code == 403
+    def decrypt(chosen):
+        return client.post("/api/compliance/decrypt", json={"commitment": data["commitment"], "shares": chosen})
+
+    ok = decrypt([shares[0], shares[2], shares[4]])
+    assert ok.status_code == 200 and ok.get_json()["transaction"]["amount"] == 250_000
+    assert decrypt(shares[:2]).status_code == 403                       # one short of quorum
+    forged = dict(shares[1], y=str(int(shares[1]["y"]) + 1))
+    assert decrypt([shares[0], forged, shares[3]]).status_code == 403   # one forged approval
+    assert decrypt([shares[0], shares[0], shares[1]]).status_code == 400  # same official twice
+    assert "regulator_key" not in str(board)
 
 
 def _attack_bodies(client, attack, victim, receiver):
@@ -233,3 +240,19 @@ def test_ledger_chain_endpoints(client):
     assert client.get("/api/ledger/verify").get_json()["ok"]
     assert client.post("/api/demo/restore-ledger").status_code == 400
     client.post("/api/demo/reset")
+
+
+def test_structuring_is_sealed(client):
+    alice, bob = _wallet(client), _wallet(client)
+    first = _submit(client, _submission(_honest_tx(client, alice, bob, 150_000),
+                                        alice["private_key"], alice["public_key"])).get_json()
+    second = _submit(client, _submission(_honest_tx(client, alice, bob, 150_000),
+                                         alice["private_key"], alice["public_key"])).get_json()
+    assert first["accepted"] and not first["requires_disclosure"]
+    assert second["requires_disclosure"] and second["disclosure_reason"] == "structuring"
+    assert second["window_total"] == 300_000
+
+    shares = [o["share"] for o in client.get("/api/compliance/officials").get_json()["officials"]][:3]
+    revealed = client.post("/api/compliance/decrypt",
+                           json={"commitment": second["commitment"], "shares": shares}).get_json()
+    assert revealed["transaction"]["flag"] == "structuring"

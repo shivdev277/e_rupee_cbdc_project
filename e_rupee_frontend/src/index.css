@@ -1877,6 +1877,62 @@ td.muted {
   color: #7a2820;
 }
 
+.official-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+}
+
+.official-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+  font: inherit;
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  border: 1px solid rgba(11, 31, 58, 0.14);
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  transition: border-color var(--t-fast) var(--ease), background var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+
+.official-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(201, 162, 39, 0.6);
+}
+
+.official-card:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-gold);
+}
+
+.official-card.on {
+  border-color: rgba(46, 139, 122, 0.55);
+  background: rgba(46, 139, 122, 0.07);
+}
+
+.official-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--navy);
+}
+
+.official-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--navy);
+}
+
+.official-share {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: rgba(27, 36, 48, 0.55);
+}
+
 .fraud-card {
   border-left: 4px solid var(--rust);
 }

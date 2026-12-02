@@ -40,8 +40,14 @@ This means:
 """
 
 import json
+import os
+import sys
+
 from Crypto.Cipher import AES
 from Crypto.Random import get_random_bytes
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "wallet"))
+from shamir_secret_sharing import split_secret, reconstruct_secret  # noqa: E402  (Step 3)
 
 # Any transaction at or above this amount requires a disclosure package.
 # (Chosen arbitrarily for demo purposes -- a real threshold would be set
@@ -59,12 +65,68 @@ def generate_regulator_key():
     return get_random_bytes(32)  # 32 bytes = 256-bit AES key
 
 
+# ----------------------------------------------------------------------
+# NO SINGLE OFFICIAL CAN DECRYPT: the regulator key is split 3-of-5
+# (Step 3's Shamir module again). Any 3 officials together rebuild it;
+# 2 or fewer get a wrong key and decryption fails. This is enforced by the
+# maths, not by a rule someone could switch off.
+# ----------------------------------------------------------------------
+OFFICIALS = (
+    "FIU-IND officer",
+    "RBI compliance head",
+    "Court registrar",
+    "Independent auditor",
+    "Data protection officer",
+)
+QUORUM = 3
+
+
+def split_regulator_key(regulator_key, threshold=QUORUM, total=len(OFFICIALS)):
+    """Returns [(x, y), ...]: one share per official."""
+    return split_secret(int.from_bytes(regulator_key, "big"), threshold, total)
+
+
+def reconstruct_regulator_key(shares):
+    """
+    Rebuilds the key from officials' shares. With too few (or forged)
+    shares the interpolation silently yields a DIFFERENT number -- usually
+    too big to even be an AES key, otherwise a wrong key that AES-GCM
+    rejects. Raises ValueError when it can't be a key at all.
+    """
+    value = reconstruct_secret(shares)
+    if value >= 2 ** 256:
+        raise ValueError("shares do not rebuild a valid key")
+    return value.to_bytes(32, "big")
+
+
 def requires_disclosure(amount, threshold=DISCLOSURE_THRESHOLD):
     """
     Simple rule matching RBI's stated design goal: small transactions
     stay anonymous, large transactions must be traceable.
     """
     return amount >= threshold
+
+
+# ----------------------------------------------------------------------
+# STRUCTURING ("smurfing"): splitting one large payment into several just
+# under the threshold, e.g. 2 x Rs 1,50,000 instead of 1 x Rs 3,00,000.
+# The bank tier, which knows its own customers, keeps a rolling total per
+# sender; once that total reaches the threshold, further payments are
+# sealed for the regulator too.
+# ----------------------------------------------------------------------
+STRUCTURING_WINDOW_SECONDS = 24 * 3600
+
+
+def disclosure_reason(amount, window_total, threshold=DISCLOSURE_THRESHOLD):
+    """
+    Returns "large", "structuring" or None.
+    window_total = the sender's payments in the window, INCLUDING this one.
+    """
+    if requires_disclosure(amount, threshold):
+        return "large"
+    if window_total >= threshold:
+        return "structuring"
+    return None
 
 
 def create_disclosure_package(transaction, regulator_key):

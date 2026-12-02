@@ -66,7 +66,7 @@ DB_PATH = os.environ.get(
 )
 
 # Bump when the table layout changes; older databases are rebuilt.
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 
 def _connect(db_path):
@@ -86,7 +86,7 @@ def init_ledger(db_path=DB_PATH):
         if version != _SCHEMA_VERSION:
             # Demo data only: an old-format ledger is simply rebuilt.
             for table in ("ledger", "accounts", "meta", "offline_tokens",
-                          "offline_spends", "offline_frauds"):
+                          "offline_spends", "offline_frauds", "payment_log"):
                 conn.execute(f"DROP TABLE IF EXISTS {table}")
             conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         conn.execute("""
@@ -106,6 +106,15 @@ def init_ledger(db_path=DB_PATH):
                 recorded_at REAL NOT NULL,
                 prev_hash   TEXT NOT NULL,   -- entry_hash of the row before
                 entry_hash  TEXT NOT NULL    -- H(prev_hash, seq, commitment, status, time)
+            )
+        """)
+        # Bank-tier record of each customer's payments, used only for the
+        # rolling AML total (structuring detection). Not part of the RBI ledger.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS payment_log (
+                sender      TEXT NOT NULL,
+                amount      INTEGER NOT NULL,
+                recorded_at REAL NOT NULL
             )
         """)
         # --- Offline payments (Step 11, see ledger/offline_settlement.py) ---
@@ -225,6 +234,19 @@ def get_account(address, db_path=DB_PATH):
     return account
 
 
+def sender_volume(address, window_seconds, db_path=DB_PATH):
+    """Total a sender paid online in the last `window_seconds` (bank tier)."""
+    conn = _connect(db_path)
+    try:
+        (total,) = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM payment_log WHERE sender = ? AND recorded_at >= ?",
+            (address, time.time() - window_seconds),
+        ).fetchone()
+    finally:
+        conn.close()
+    return total
+
+
 def get_next_nonce(address, db_path=DB_PATH):
     account = get_account(address, db_path)
     if account is None:
@@ -324,6 +346,8 @@ def submit_transaction(transaction, signature_hex, sender_public_key_hex,
             "UPDATE accounts SET balance = balance + ? WHERE address = ?", (amount, receiver)
         )
         commitment, salt_hex = record_commitment(conn, tx_digest, "VALID")
+        conn.execute("INSERT INTO payment_log (sender, amount, recorded_at) VALUES (?, ?, ?)",
+                     (sender, amount, time.time()))
         conn.execute("COMMIT")
     except Exception:
         if conn.in_transaction:

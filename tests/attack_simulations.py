@@ -23,6 +23,8 @@ THREAT MODEL COVERAGE (matches your architecture diagram):
     10. Ledger privacy vs. a brute-forcing insider -> Step 6 (salted commitments)
     11. Insider / unauthorised AML access          -> Step 7 (AES compliance)
     12. Signatures really use SHA-256              -> Step 4 (no SHA-1 fallback)
+    13. One or two rogue officials                 -> Step 7 (3-of-5 regulator key)
+    14. Structuring: splitting to dodge AML        -> Step 7 (rolling 24h total)
 
 Each test deliberately tries to BREAK the system in one specific way.
 A "PASSED" result means the attack was correctly detected and blocked.
@@ -58,6 +60,7 @@ from mock_ledger import (
 from aml_module import (
     generate_regulator_key, requires_disclosure,
     create_disclosure_package, decrypt_disclosure_package,
+    split_regulator_key, reconstruct_regulator_key, disclosure_reason,
 )
 
 _TMP = tempfile.TemporaryDirectory()
@@ -279,6 +282,30 @@ def test_signatures_use_sha256():
     assert verify_proof(a_pub, create_proof(a_priv, sha256_digest), sha256_digest)
 
 
+def test_regulator_quorum():
+    """13. Two officials together (one short of the quorum) cannot open a package."""
+    _, _, a_addr = generate_wallet()
+    key = generate_regulator_key()
+    package = create_disclosure_package(create_transaction(a_addr, "b", 300_000, 0), key)
+    shares = split_regulator_key(key)  # 5 officials, any 3
+
+    assert decrypt_disclosure_package(package, reconstruct_regulator_key(shares[1:4]))["amount"] == 300_000
+    try:
+        decrypt_disclosure_package(package, reconstruct_regulator_key(shares[:2]))
+        opened = True
+    except ValueError:
+        opened = False
+    assert not opened
+
+
+def test_structuring_detected():
+    """14. Splitting Rs 3,00,000 into 2 x Rs 1,50,000 doesn't dodge AML disclosure."""
+    assert disclosure_reason(150_000, window_total=150_000) is None          # first: private
+    assert disclosure_reason(150_000, window_total=300_000) == "structuring"  # second: sealed
+    assert disclosure_reason(300_000, window_total=300_000) == "large"
+    assert disclosure_reason(500, window_total=500) is None
+
+
 # ----------------------------------------------------------------------
 # RUN ALL TESTS AND PRINT A SUMMARY REPORT
 # ----------------------------------------------------------------------
@@ -295,6 +322,8 @@ TESTS = [
     ("10. Ledger privacy vs. brute force", test_ledger_privacy),
     ("11. Unauthorised AML access blocked", test_unauthorised_disclosure_access),
     ("12. Signatures use SHA-256", test_signatures_use_sha256),
+    ("13. Regulator key needs a 3-of-5 quorum", test_regulator_quorum),
+    ("14. Structuring (split payments) detected", test_structuring_detected),
 ]
 
 if __name__ == "__main__":

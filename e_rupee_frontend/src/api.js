@@ -40,10 +40,10 @@ export const api = {
   tamperLedger: (mode) => post("/api/demo/tamper-ledger", { mode }),
   restoreLedger: () => post("/api/demo/restore-ledger"),
 
-  getRegulatorKey: () => request("/api/compliance/regulator-key"),
+  getOfficials: () => request("/api/compliance/officials"),
 
-  decryptDisclosure: (commitment, regulatorKey) =>
-    post("/api/compliance/decrypt", { commitment, regulator_key: regulatorKey }),
+  // shares = the approving officials' key shares (3 of 5 needed)
+  decryptDisclosure: (commitment, shares) => post("/api/compliance/decrypt", { commitment, shares }),
 
   // Offline payments: only load and sync touch the network
   offlineConfig: () => request("/api/offline/config"),

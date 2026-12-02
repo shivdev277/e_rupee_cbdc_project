@@ -30,13 +30,10 @@ ENDPOINTS PROVIDED:
     GET  /api/ledger/verify        -> recompute the ledger's hash chain
     POST /api/demo/tamper-ledger   -> DEMO ONLY: insider edits the database
     POST /api/demo/restore-ledger  -> DEMO ONLY: undo the insider's edits
-    GET  /api/compliance/regulator-key
-                                    -> DEMO ONLY: exposes the regulator's
-                                       key so a presentation can show the
-                                       AML unlock flow live. A real system
-                                       would NEVER expose this over an API.
-    POST /api/compliance/decrypt   -> decrypt a stored disclosure package
-                                       using a regulator key (Step 7)
+    GET  /api/compliance/officials -> DEMO ONLY: the 5 officials and their
+                                       key shares (one screen plays all five)
+    POST /api/compliance/decrypt   -> decrypt a disclosure package from
+                                       officials' approvals (3-of-5, Step 7)
     GET  /api/offline/config       -> RBI issuer public key + offline limits
                                        (phones cache this while online)
     POST /api/offline/load         -> balance -> signed offline tokens (Step 11)
@@ -62,10 +59,13 @@ from key_generation import load_public_key
 from mock_ledger import (
     init_ledger, reset_ledger, register_account, mint, get_account,
     submit_transaction, view_chain, verify_chain, tamper_ledger, restore_chain,
+    sender_volume,
 )
 from aml_module import (
     generate_regulator_key, requires_disclosure,
     create_disclosure_package, decrypt_disclosure_package,
+    OFFICIALS, QUORUM, split_regulator_key, reconstruct_regulator_key,
+    STRUCTURING_WINDOW_SECONDS, disclosure_reason,
 )
 import offline_cash
 from offline_settlement import get_issuer_keys, load_offline, settle_payments, list_frauds
@@ -80,10 +80,11 @@ init_ledger()
 # private payments and ones above the Rs 2,00,000 AML threshold.
 DEMO_INITIAL_BALANCE = 1_000_000
 
-# One regulator key for the whole demo session (kept server-side in memory).
-# In a real system this would be protected far more carefully (e.g. its
-# own Shamir split across multiple compliance officers).
+# One regulator key for the whole demo session. It is split 3-of-5 across
+# officials and the whole key is never sent anywhere: decrypting needs
+# shares from any 3 of them.
 _REGULATOR_KEY = generate_regulator_key()
+_OFFICIAL_SHARES = split_regulator_key(_REGULATOR_KEY)
 
 # In-memory store of disclosure packages, keyed by the ledger commitment, so
 # a regulator can pick a ledger row and "unlock" it.
@@ -250,14 +251,18 @@ def api_submit_transaction():
         "requires_disclosure": False,
     }
 
-    # If this transaction crosses the AML threshold, create (and store) a
-    # disclosure package server-side, keyed by its ledger commitment, so it
-    # can be "unlocked" later via the compliance endpoint -- demo purposes.
-    if accepted and requires_disclosure(transaction["amount"]):
-        commitment = receipt["commitment"]
-        _disclosure_packages[commitment] = create_disclosure_package(transaction, _REGULATOR_KEY)
-        response["requires_disclosure"] = True
-        response["commitment"] = commitment
+    # Large payments, and payments that push a sender's 24-hour total over
+    # the threshold (structuring), get an encrypted disclosure package keyed
+    # by the ledger commitment, which a quorum of officials can unlock.
+    if accepted:
+        window_total = sender_volume(transaction["sender"], STRUCTURING_WINDOW_SECONDS)
+        reason = disclosure_reason(transaction["amount"], window_total)
+        if reason:
+            commitment = receipt["commitment"]
+            sealed = {**transaction, "flag": reason, "window_total": window_total}
+            _disclosure_packages[commitment] = create_disclosure_package(sealed, _REGULATOR_KEY)
+            response.update(requires_disclosure=True, commitment=commitment,
+                            disclosure_reason=reason, window_total=window_total)
 
     return jsonify(response)
 
@@ -309,38 +314,54 @@ def api_restore_ledger():
 # ----------------------------------------------------------------------
 # Compliance
 # ----------------------------------------------------------------------
-@app.route("/api/compliance/regulator-key", methods=["GET"])
-def api_get_regulator_key():
+@app.route("/api/compliance/officials", methods=["GET"])
+def api_officials():
     """
-    DEMO ONLY. Exposes the regulator's AES key so a presentation can show
-    the selective-disclosure "unlock" flow live. A real deployment would
-    NEVER expose this key through a public API endpoint.
+    DEMO ONLY: hands out each official's key share so ONE screen can play
+    all five officials. In reality every share lives on that official's
+    own secure device and is released only under a legal order.
     """
-    return jsonify({"regulator_key": _REGULATOR_KEY.hex()})
+    return jsonify({
+        "quorum": QUORUM,
+        "officials": [
+            {"id": x, "title": title, "share": {"x": x, "y": str(y)}}
+            for title, (x, y) in zip(OFFICIALS, _OFFICIAL_SHARES)
+        ],
+    })
 
 
 @app.route("/api/compliance/decrypt", methods=["POST"])
 def api_decrypt_disclosure():
     """
-    Body: { "commitment": "...", "regulator_key": "..." (hex) }
-    Attempts to decrypt the disclosure package for a ledger entry.
+    Body: { "commitment": "...", "shares": [{"x": 1, "y": "..."}, ...] }
+    Rebuilds the regulator key from whatever approvals arrive and tries to
+    decrypt. The server does NOT count approvals: with fewer than 3 shares
+    the rebuilt key is simply wrong and AES-GCM refuses to decrypt.
     """
     data = _json()
     commitment = _str_field(data, "commitment")
+    raw = data.get("shares")
     try:
-        regulator_key = bytes.fromhex(_str_field(data, "regulator_key"))
-    except ValueError:
-        raise BadRequest("Regulator key must be hex") from None
+        shares = [(int(s["x"]), int(s["y"])) for s in raw]
+        if not shares or len({x for x, _ in shares}) != len(shares):
+            raise ValueError
+    except (TypeError, KeyError, ValueError):
+        raise BadRequest("shares must be a non-empty list of distinct {x, y} approvals") from None
 
     package = _disclosure_packages.get(commitment)
     if package is None:
         return jsonify({"success": False, "reason": "No disclosure package found for this ledger entry"}), 404
 
     try:
-        revealed = decrypt_disclosure_package(package, regulator_key)
-        return jsonify({"success": True, "transaction": revealed})
-    except Exception:
-        return jsonify({"success": False, "reason": "Decryption failed - wrong key"}), 403
+        revealed = decrypt_disclosure_package(package, reconstruct_regulator_key(shares))
+        return jsonify({"success": True, "transaction": revealed, "approvals": len(shares)})
+    except ValueError:
+        return jsonify({
+            "success": False,
+            "approvals": len(shares),
+            "reason": f"Decryption failed: {len(shares)} approval(s) rebuilt the wrong key "
+                      f"(a quorum of {QUORUM} is needed)",
+        }), 403
 
 
 # ----------------------------------------------------------------------
@@ -392,6 +413,5 @@ if __name__ == "__main__":
     print("e-Rupee Cybersecurity Framework - API server")
     print("=" * 60)
     print("Running on http://127.0.0.1:5000")
-    print("Regulator key (DEMO ONLY, would never be printed in real life):")
-    print(f"  {_REGULATOR_KEY.hex()}")
+    print(f"Regulator key split {QUORUM}-of-{len(OFFICIALS)} across officials")
     app.run(debug=True, port=5000)
