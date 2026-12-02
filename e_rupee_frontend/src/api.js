@@ -1,76 +1,64 @@
 const BASE_URL = "http://127.0.0.1:5000";
 
+/*
+ * Throws only when the backend is unreachable or crashes (5xx). Rejections
+ * the backend explains (400 bad input, 403 wrong key, 404 not found) are
+ * returned normally so the UI can show `data.reason`.
+ */
 async function request(path, options = {}) {
   const res = await fetch(`${BASE_URL}${path}`, {
     headers: { "Content-Type": "application/json" },
     ...options,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok && res.status !== 403 && res.status !== 404) {
+  if (res.status >= 500) {
     throw new Error(data.reason || `Request to ${path} failed`);
   }
   return { status: res.status, data };
 }
 
+const post = (path, body) =>
+  request(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
 export const api = {
   health: () => request("/api/health"),
 
-  createWallet: () => request("/api/wallet/create", { method: "POST" }),
+  createWallet: () => post("/api/wallet/create"),
+
+  getWallet: (address) => request(`/api/wallet/${address}`),
+
+  mint: (address, amount) => post("/api/wallet/mint", { address, amount }),
 
   splitWallet: (privateKey, threshold = 3, totalShares = 5) =>
-    request("/api/wallet/split", {
-      method: "POST",
-      body: JSON.stringify({
-        private_key: privateKey,
-        threshold,
-        total_shares: totalShares,
-      }),
+    post("/api/wallet/split", {
+      private_key: privateKey,
+      threshold,
+      total_shares: totalShares,
     }),
 
-  recoverWallet: (shares) =>
-    request("/api/wallet/recover", {
-      method: "POST",
-      body: JSON.stringify({ shares }),
-    }),
+  recoverWallet: (shares) => post("/api/wallet/recover", { shares }),
 
-  sendTransaction: (payload) =>
-    request("/api/transaction/send", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  sendTransaction: (payload) => post("/api/transaction/send", payload),
 
   getLedger: () => request("/api/ledger"),
 
   getRegulatorKey: () => request("/api/compliance/regulator-key"),
 
-  decryptDisclosure: (txHash, regulatorKey) =>
-    request("/api/compliance/decrypt", {
-      method: "POST",
-      body: JSON.stringify({ tx_hash: txHash, regulator_key: regulatorKey }),
-    }),
+  decryptDisclosure: (commitment, regulatorKey) =>
+    post("/api/compliance/decrypt", { commitment, regulator_key: regulatorKey }),
 
-  // Attack demo endpoints
-  attackTamper: (payload) =>
-    request("/api/attack/tamper", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-
-  attackForgeSignature: (payload) =>
-    request("/api/attack/forge-signature", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-
-  attackForgeProof: (payload) =>
-    request("/api/attack/forge-proof", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-
-  attackReplay: (payload) =>
-    request("/api/attack/replay", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  // Attack demo endpoints: tamper, forge-signature, spoof-sender,
+  // forge-proof, reuse-proof, replay, overspend
+  attack: (name, payload) => post(`/api/attack/${name}`, payload),
 };
+
+// The payload every payment and attack endpoint expects for a sender wallet.
+export function senderPayload(sender, receiverAddress, amount) {
+  return {
+    sender_private_key: sender.private_key,
+    sender_public_key: sender.public_key,
+    sender_address: sender.address,
+    receiver_address: receiverAddress,
+    amount,
+  };
+}

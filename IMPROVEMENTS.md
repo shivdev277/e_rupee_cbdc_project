@@ -7,20 +7,30 @@ Production-grade engineering (packaging, full CI, HSMs) is out of scope.
 
 ---
 
-## Part A: Must-fix (an examiner can break the demo today)
+## Part A: Must-fix (an examiner can break the demo today) ✅ done
 
-These were verified by running the code. Each fix gets a regression test and,
-where it's visual, a new card in the Attack tab ("this attack used to work").
+These were verified by running the code. Each fix has a regression test in
+`tests/attack_simulations.py` (presentation runner, 12/12) and
+`tests/test_api.py` (HTTP level). Run everything with `pytest`.
 
-| # | Fix | Why it matters for the demo |
-|---|-----|-----------------------------|
-| A1 | Check `sender == sha256(pubkey)[:20]` in the ledger | Today anyone can spend from any address with their own key |
-| A2 | Run Schnorr on secp256k1 with the wallet key, and put the tx hash in the challenge | The ZKP currently proves nothing; one proof is valid for any tx |
-| A3 | `random` → `secrets` (Shamir, Schnorr) | One-line fix; avoids an obvious viva question |
-| A4 | ECDSA with SHA-256 + RFC 6979 deterministic signing | Library silently defaults to SHA-1 |
-| A5 | Account balances + positive integer amounts (paise) + a demo "mint/faucet" | Can send money you don't have, or negative amounts. **Offline payments also need this** (you load offline funds *from* a balance) |
-| A6 | Salted commitment instead of plain `sha256(tx)` on the ledger | Plain hash is brute-forceable by an insider |
-| A7 | Tests use a temp DB; stop committing `rbi_ledger.db` | Running tests currently wipes the committed ledger |
+| # | Fix | Status |
+|---|-----|--------|
+| A1 | Ledger checks `sender == sha256(pubkey)[:20]` | ✅ New "Spoof Sender" attack card |
+| A2 | Schnorr on secp256k1 with the wallet key, tx digest in the challenge | ✅ New "Reuse ZK Proof" attack card |
+| A3 | `random` → `secrets` (Shamir, Schnorr) | ✅ |
+| A4 | ECDSA over the SHA-256 digest, RFC 6979 deterministic nonces | ✅ |
+| A5 | Accounts with balances, per-sender nonces, positive whole-rupee amounts, demo mint, ₹10,00,000 opening balance | ✅ New "Double-Spend" attack card; replay now caught by nonce |
+| A6 | Ledger stores `sha256(salt ‖ tx)`; salt returned to the sender as a receipt | ✅ Test brute-forces the old hash (finds the amount) vs. the commitment (finds nothing) |
+| A7 | Tests use temp DBs (`tests/conftest.py`); `rbi_ledger.db` untracked | ✅ |
+
+Decisions made along the way:
+- **Whole rupees, not paise.** Amounts are validated positive integers; floats
+  are rejected. Paise would add conversion code to every screen for no demo value.
+- **Two-tier model.** Balances and nonces live in an `accounts` table (the
+  bank/intermediary tier). The `ledger` table (RBI tier) still holds only
+  commitments, which matches how the real e-Rupee is structured.
+- **Compliance packages are keyed by ledger commitment**, so the regulator
+  picks a ledger row to unlock. The Ledger tab tags sealed rows.
 
 ## Part B: Novelty: offline payments
 

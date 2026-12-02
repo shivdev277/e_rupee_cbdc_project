@@ -81,7 +81,7 @@ function Hero({ backend, theme, onToggleTheme }) {
 export default function App() {
   const [activeTab, setActiveTab] = useState("wallet");
   const [wallets, setWallets] = useState([]);
-  const [pendingTxHash, setPendingTxHash] = useState("");
+  const [pendingCommitment, setPendingCommitment] = useState("");
   const backend = useBackendStatus();
   const [theme, toggleTheme] = useTheme();
 
@@ -89,6 +89,22 @@ export default function App() {
     const label = WALLET_LABELS[wallets.length] || `Wallet ${wallets.length + 1}`;
     setWallets((prev) => [...prev, { ...walletData, label }]);
     return label;
+  }
+
+  // Balances live on the backend; re-read them after anything that moves money.
+  async function refreshBalances() {
+    const updates = await Promise.all(
+      wallets.map((w) =>
+        api
+          .getWallet(w.address)
+          .then(({ status, data }) => (status === 200 ? [w.address, data.balance] : null))
+          .catch(() => null)
+      )
+    );
+    const byAddress = Object.fromEntries(updates.filter(Boolean));
+    setWallets((prev) =>
+      prev.map((w) => (w.address in byAddress ? { ...w, balance: byAddress[w.address] } : w))
+    );
   }
 
   return (
@@ -100,15 +116,23 @@ export default function App() {
         <main className="main">
           <div className="tab-panel" key={activeTab}>
             {activeTab === "wallet" && (
-              <WalletTab wallets={wallets} onCreateWallet={handleCreateWallet} />
+              <WalletTab
+                wallets={wallets}
+                onCreateWallet={handleCreateWallet}
+                onBalancesChanged={refreshBalances}
+              />
             )}
             {activeTab === "send" && (
-              <SendTab wallets={wallets} onDisclosureCreated={setPendingTxHash} />
+              <SendTab
+                wallets={wallets}
+                onDisclosureCreated={setPendingCommitment}
+                onBalancesChanged={refreshBalances}
+              />
             )}
             {activeTab === "ledger" && <LedgerTab />}
             {activeTab === "recovery" && <RecoveryTab wallets={wallets} />}
-            {activeTab === "compliance" && <ComplianceTab pendingTxHash={pendingTxHash} />}
-            {activeTab === "attack" && <AttackTab wallets={wallets} />}
+            {activeTab === "compliance" && <ComplianceTab pendingCommitment={pendingCommitment} />}
+            {activeTab === "attack" && <AttackTab wallets={wallets} onBalancesChanged={refreshBalances} />}
           </div>
         </main>
       </div>

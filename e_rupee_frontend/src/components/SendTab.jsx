@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { api } from "../api";
+import { api, senderPayload } from "../api";
 import Pipeline from "./Pipeline";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const AML_THRESHOLD = 200000;
 
-export default function SendTab({ wallets, onDisclosureCreated }) {
+export default function SendTab({ wallets, onDisclosureCreated, onBalancesChanged }) {
   const [senderAddr, setSenderAddr] = useState("");
   const [receiverAddr, setReceiverAddr] = useState("");
   const [amount, setAmount] = useState("500");
@@ -31,15 +31,9 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
       await sleep(500);
       setPipeline({ sign: "done", prove: "done", verify: "active" });
 
-      const { data } = await api.sendTransaction({
-        sender_private_key: sender.private_key,
-        sender_public_key: sender.public_key,
-        sender_zkp_secret: sender.zkp_secret,
-        sender_zkp_public: sender.zkp_public,
-        sender_address: sender.address,
-        receiver_address: receiverAddr,
-        amount: Number(amount),
-      });
+      const { data } = await api.sendTransaction(
+        senderPayload(sender, receiverAddr, Number(amount))
+      );
 
       await sleep(400);
 
@@ -62,9 +56,10 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
         toast("Transaction rejected by the ledger", "error");
       }
 
-      if (data.accepted && data.requires_disclosure && data.tx_hash) {
-        onDisclosureCreated(data.tx_hash);
+      if (data.accepted && data.requires_disclosure && data.commitment) {
+        onDisclosureCreated(data.commitment);
       }
+      if (data.accepted) onBalancesChanged();
     } catch {
       setPipeline({ sign: "failed" });
       setResult({ accepted: false, reason: "Could not reach the backend server." });
@@ -106,7 +101,7 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
               <option value="">Select sender…</option>
               {wallets.map((w) => (
                 <option key={w.address} value={w.address}>
-                  {w.label} ({w.address.slice(0, 8)}…)
+                  {w.label} · ₹{formatINR(w.balance)}
                 </option>
               ))}
             </select>
@@ -172,10 +167,10 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
                 )}
               </span>
               {result.reason}
-              {result.requires_disclosure && result.tx_hash && (
+              {result.requires_disclosure && result.commitment && (
                 <div style={{ marginTop: 8 }}>
-                  Disclosure package for <Hash value={result.tx_hash} /> is ready in the
-                  Compliance tab.
+                  Disclosure package for ledger entry <Hash value={result.commitment} /> is
+                  ready in the Compliance tab.
                 </div>
               )}
             </div>

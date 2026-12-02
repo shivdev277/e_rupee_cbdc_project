@@ -35,9 +35,10 @@ export default function LedgerTab() {
         title="RBI Ledger"
         lede="This is everything the ledger stores: no sender, no receiver, no amount."
       >
-        Each row is only a SHA-256 fingerprint of a verified transaction, its
-        status, and when it was recorded. An insider with full database access
-        sees exactly this.
+        Each row is a salted SHA-256 commitment to a verified transaction, its
+        status, and when it was recorded. The random salt goes back to the
+        sender as a receipt, so even an insider who guesses the sender, receiver
+        and amount cannot confirm the guess.
       </PageHeader>
 
       <div className="card">
@@ -84,22 +85,28 @@ export default function LedgerTab() {
             <table>
               <thead>
                 <tr>
-                  <th>Transaction hash (SHA-256)</th>
+                  <th>Commitment (salted SHA-256)</th>
                   <th>Status</th>
                   <th>Recorded at</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r, i) => (
-                  <tr key={r.tx_hash} style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
+                  <tr key={r.commitment} style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
                     <td className="hash">
-                      <Hash value={r.tx_hash} head={16} tail={8} />
+                      <Hash value={r.commitment} head={16} tail={8} />
                     </td>
                     <td>
                       <span className="tag ok">
                         <Icon name="check" size={11} />
                         {r.status}
                       </span>
+                      {r.has_disclosure && (
+                        <span className="tag flagged" style={{ marginLeft: 6 }}>
+                          <Icon name="lock" size={11} />
+                          AML sealed
+                        </span>
+                      )}
                     </td>
                     <td className="muted">{new Date(r.recorded_at * 1000).toLocaleString()}</td>
                   </tr>
@@ -113,7 +120,8 @@ export default function LedgerTab() {
           <Icon name="shield" size={16} />
           <span>
             Not stored anywhere in this table: sender address, receiver address, amount.
-            Duplicate hashes are rejected, which is how replayed payments are caught.
+            Balances and per-wallet nonces are kept by the intermediary (bank) tier,
+            which is how overspending and replayed payments are caught.
           </span>
         </div>
       </div>

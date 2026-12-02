@@ -3,3 +3,4 @@ ecdsa
 cryptography
 flask
 flask-cors
+pytest

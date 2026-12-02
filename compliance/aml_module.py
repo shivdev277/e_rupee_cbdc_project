@@ -138,7 +138,7 @@ if __name__ == "__main__":
     regulator_key = generate_regulator_key()
 
     # --- Case 1: a normal, everyday small transaction ---
-    small_tx = create_transaction(alice_address, bob_address, amount=1500)
+    small_tx = create_transaction(alice_address, bob_address, amount=1500, nonce=0)
     print(f"\n[TRANSACTION 1] Amount: Rs {small_tx['amount']}")
     if requires_disclosure(small_tx["amount"]):
         print("This transaction REQUIRES disclosure (unexpected for a small amount!)")
@@ -147,7 +147,7 @@ if __name__ == "__main__":
         print("(Exactly like Steps 5-6: only a hash goes on the ledger.)")
 
     # --- Case 2: a large transaction that crosses the AML threshold ---
-    large_tx = create_transaction(alice_address, bob_address, amount=350000)
+    large_tx = create_transaction(alice_address, bob_address, amount=350000, nonce=1)
     print(f"\n[TRANSACTION 2] Amount: Rs {large_tx['amount']}")
     if requires_disclosure(large_tx["amount"]):
         print(f"At/above threshold of Rs {DISCLOSURE_THRESHOLD} -> disclosure package created.")

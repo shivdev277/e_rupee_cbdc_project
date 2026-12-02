@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { api } from "../api";
-import { Hash, Icon, PageHeader, Spinner, useToast } from "./ui";
+import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
-export default function WalletTab({ wallets, onCreateWallet }) {
+const MINT_AMOUNT = 100000;
+
+export default function WalletTab({ wallets, onCreateWallet, onBalancesChanged }) {
   const [loading, setLoading] = useState(false);
+  const [minting, setMinting] = useState(null); // address being topped up
   const [error, setError] = useState(null);
   const toast = useToast();
 
@@ -22,6 +25,20 @@ export default function WalletTab({ wallets, onCreateWallet }) {
     }
   }
 
+  async function handleMint(wallet) {
+    setMinting(wallet.address);
+    try {
+      const { status, data } = await api.mint(wallet.address, MINT_AMOUNT);
+      if (status !== 200) throw new Error(data.reason);
+      await onBalancesChanged();
+      toast(`₹${formatINR(MINT_AMOUNT)} issued to ${wallet.label}`, "success");
+    } catch (e) {
+      toast(e.message || "Backend unreachable", "error");
+    } finally {
+      setMinting(null);
+    }
+  }
+
   const nextLabel = ["Alice", "Bob"][wallets.length];
 
   return (
@@ -32,8 +49,9 @@ export default function WalletTab({ wallets, onCreateWallet }) {
         title="Wallets"
         lede="Every wallet is a key pair: the private key signs payments, the public key lets anyone verify them."
       >
-        Each wallet gets an ECDSA key pair on SECP256k1, an address derived
-        from its public key, and a separate Schnorr zero-knowledge identity.
+        Each wallet gets an ECDSA key pair on SECP256k1 and an address derived
+        from its public key. The same key powers its Schnorr zero-knowledge
+        proofs. New wallets open with a ₹10,00,000 demo balance.
       </PageHeader>
 
       <div className="card">
@@ -72,6 +90,10 @@ export default function WalletTab({ wallets, onCreateWallet }) {
                   <span className="wallet-name">{w.label}</span>
                 </div>
                 <div className="kv">
+                  <span className="key-label">Balance</span>
+                  <span className="amount-big">₹{formatINR(w.balance)}</span>
+                </div>
+                <div className="kv">
                   <span className="key-label">Address</span>
                   <Hash value={w.address} head={10} tail={6} />
                 </div>
@@ -85,6 +107,14 @@ export default function WalletTab({ wallets, onCreateWallet }) {
                   </span>
                   <Hash value={w.private_key} head={6} tail={4} />
                 </div>
+                <button
+                  className="btn outline small"
+                  onClick={() => handleMint(w)}
+                  disabled={minting !== null}
+                >
+                  {minting === w.address ? <Spinner size={12} /> : <Icon name="plus" size={14} />}
+                  Mint ₹{formatINR(MINT_AMOUNT)} (demo)
+                </button>
               </div>
             ))}
           </div>

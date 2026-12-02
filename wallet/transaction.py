@@ -37,9 +37,17 @@ import time
 from key_generation import load_private_key, load_public_key
 
 
-def create_transaction(sender_address, receiver_address, amount):
+def create_transaction(sender_address, receiver_address, amount, nonce):
     """
     Builds a plain transaction object (not yet signed).
+
+    Args:
+        amount (int): whole rupees. Integers only: floats are a classic
+                      source of rounding bugs in money code.
+        nonce (int):  the sender's transaction counter (0, 1, 2, ...).
+                      The ledger accepts each nonce exactly once per sender,
+                      which is what stops a captured payment from being
+                      replayed later.
 
     Using a dictionary keeps this simple and human-readable -- in a real
     system this might be a more compact binary format, but the security
@@ -49,21 +57,27 @@ def create_transaction(sender_address, receiver_address, amount):
         "sender": sender_address,
         "receiver": receiver_address,
         "amount": amount,
+        "nonce": nonce,
         "timestamp": time.time(),
     }
 
 
-def hash_transaction(transaction):
+def transaction_digest(transaction):
     """
-    Converts the transaction dictionary into a single SHA-256 hash.
+    The raw 32-byte SHA-256 digest of the transaction.
 
     IMPORTANT: json.dumps with sort_keys=True ensures the SAME
-    transaction always produces the SAME hash, regardless of the
+    transaction always produces the SAME bytes, regardless of the
     order fields were added in -- this consistency is essential,
     otherwise signatures would randomly fail to verify.
     """
     tx_string = json.dumps(transaction, sort_keys=True)
-    return hashlib.sha256(tx_string.encode()).hexdigest()
+    return hashlib.sha256(tx_string.encode()).digest()
+
+
+def hash_transaction(transaction):
+    """Hex form of transaction_digest(), handy for display and lookups."""
+    return transaction_digest(transaction).hex()
 
 
 def sign_transaction(transaction, sender_private_key_hex):
@@ -76,10 +90,18 @@ def sign_transaction(transaction, sender_private_key_hex):
         the network / ledger.
     """
     private_key = load_private_key(sender_private_key_hex)
-    tx_hash = hash_transaction(transaction)
 
-    # .sign() expects bytes, so we encode the hash string first
-    signature = private_key.sign(tx_hash.encode())
+    # Sign the SHA-256 digest directly. Two details matter here:
+    #  - The ecdsa library's plain .sign() silently defaults to SHA-1, which
+    #    is deprecated for signatures. sign_digest_* signs exactly the
+    #    SHA-256 digest we computed.
+    #  - "deterministic" = RFC 6979: the per-signature nonce is derived from
+    #    the key and message instead of a random number generator. A weak or
+    #    repeated ECDSA nonce leaks the private key (this is how the PS3
+    #    signing key was extracted), so deterministic nonces remove that risk.
+    signature = private_key.sign_digest_deterministic(
+        transaction_digest(transaction), hashfunc=hashlib.sha256
+    )
     return signature.hex()
 
 
@@ -96,15 +118,13 @@ def verify_transaction(transaction, signature_hex, sender_public_key_hex):
         True  -> transaction is authentic and untampered
         False -> either forged, or tampered with after signing
     """
-    public_key = load_public_key(sender_public_key_hex)
-    tx_hash = hash_transaction(transaction)
-    signature = bytes.fromhex(signature_hex)
-
     try:
-        return public_key.verify(signature, tx_hash.encode())
+        public_key = load_public_key(sender_public_key_hex)
+        signature = bytes.fromhex(signature_hex)
+        return public_key.verify_digest(signature, transaction_digest(transaction))
     except Exception:
-        # ecdsa raises an exception (BadSignatureError) on failure
-        # rather than returning False -- we catch it and return False
+        # ecdsa raises an exception (BadSignatureError) on failure, and
+        # malformed hex/keys raise ValueError, rather than returning False -- we catch it and return False
         # so this function is simple and predictable to use.
         return False
 
@@ -128,7 +148,7 @@ if __name__ == "__main__":
     print(f"Bob's wallet address:   {bob_address}")
 
     # 2. Alice creates a transaction: sending 500 e-Rupees to Bob
-    tx = create_transaction(alice_address, bob_address, amount=500)
+    tx = create_transaction(alice_address, bob_address, amount=500, nonce=0)
     print(f"\nTransaction created:\n{json.dumps(tx, indent=2)}")
 
     # 3. Alice signs it with HER private key

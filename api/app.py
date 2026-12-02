@@ -15,12 +15,14 @@ endpoints. No new cryptography is introduced here -- this file is
 purely "plumbing" that lets a web UI reach the real logic underneath.
 
 ENDPOINTS PROVIDED:
-    POST /api/wallet/create        -> create a new wallet (Step 3)
+    POST /api/wallet/create        -> create + register a wallet (demo balance)
+    GET  /api/wallet/<address>     -> balance and next nonce
+    POST /api/wallet/mint          -> DEMO faucet: issue e-Rupees to a wallet
     POST /api/wallet/split         -> split a private key into shares (Step 3)
     POST /api/wallet/recover       -> rebuild a key from shares (Step 3)
     POST /api/transaction/send     -> sign + ZK-prove + submit a transaction
                                        (Steps 4, 5, 6 combined)
-    GET  /api/ledger               -> view the ledger's stored hashes (Step 6)
+    GET  /api/ledger               -> view the ledger's stored commitments
     GET  /api/compliance/regulator-key
                                     -> DEMO ONLY: exposes the regulator's
                                        key so a presentation can show the
@@ -28,18 +30,19 @@ ENDPOINTS PROVIDED:
                                        would NEVER expose this over an API.
     POST /api/compliance/decrypt   -> decrypt a stored disclosure package
                                        using a regulator key (Step 7)
+    POST /api/attack/<name>        -> run a real attack against the pipeline
 
 NOTE ON SECURITY IN THIS DEMO:
-For simplicity, private keys and ZKP secrets are passed through the API
-rather than staying only on the client device. In a real production
-system, private keys would NEVER leave the user's device/wallet app --
-only signatures and proofs would be sent over the network. This
-simplification is clearly flagged here and in the report as a
-DEMO-ONLY compromise, made purely to keep the frontend simple to build.
+For simplicity, private keys are passed through the API rather than
+staying only on the client device. In a real production system, private
+keys would NEVER leave the user's device/wallet app -- only signatures
+and proofs would be sent over the network. This simplification is
+clearly flagged here and in the report as a DEMO-ONLY compromise.
 """
 
 import sys
 import os
+import secrets
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "wallet"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "zkp"))
@@ -54,9 +57,12 @@ from shamir_secret_sharing import (
     split_secret, reconstruct_secret,
     private_key_hex_to_int, int_to_private_key_hex,
 )
-from transaction import create_transaction, sign_transaction
-from schnorr_proof import generate_zkp_keypair, create_proof
-from mock_ledger import init_ledger, submit_transaction, view_ledger
+from transaction import create_transaction, sign_transaction, transaction_digest
+from schnorr_proof import create_proof
+from mock_ledger import (
+    init_ledger, register_account, mint, get_account,
+    submit_transaction, view_ledger,
+)
 from aml_module import (
     generate_regulator_key, requires_disclosure,
     create_disclosure_package, decrypt_disclosure_package,
@@ -68,17 +74,63 @@ CORS(app)  # allows the React dev server (a different port) to call this API
 # Set up the ledger database once when the server starts
 init_ledger()
 
+# Every new demo wallet starts with this many rupees, enough to show both
+# private payments and ones above the Rs 2,00,000 AML threshold.
+DEMO_INITIAL_BALANCE = 1_000_000
+
 # One regulator key for the whole demo session (kept server-side in memory).
 # In a real system this would be protected far more carefully (e.g. its
 # own Shamir split across multiple compliance officers).
 _REGULATOR_KEY = generate_regulator_key()
 
-# In-memory store of disclosure packages, keyed by transaction hash, so the
-# frontend can later ask to "unlock" a specific large transaction for demo
-# purposes.
+# In-memory store of disclosure packages, keyed by the ledger commitment, so
+# a regulator can pick a ledger row and "unlock" it.
 _disclosure_packages = {}
 
 
+# ----------------------------------------------------------------------
+# Input validation: bad input gets a clear 400, never a 500 stack trace
+# ----------------------------------------------------------------------
+class BadRequest(Exception):
+    pass
+
+
+@app.errorhandler(BadRequest)
+def _bad_request(e):
+    return jsonify({"accepted": False, "success": False, "reason": str(e)}), 400
+
+
+def _json():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        raise BadRequest("Request body must be a JSON object")
+    return data
+
+
+def _str_field(data, name):
+    value = data.get(name)
+    if not isinstance(value, str) or not value:
+        raise BadRequest(f"Missing or invalid field: {name}")
+    return value
+
+
+def _amount_field(data, name="amount"):
+    value = data.get(name)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise BadRequest("Amount must be a positive whole number of rupees")
+    return value
+
+
+def _account_or_404(address):
+    account = get_account(address)
+    if account is None:
+        raise BadRequest(f"Unknown wallet address: {address}")
+    return account
+
+
+# ----------------------------------------------------------------------
+# Wallet endpoints
+# ----------------------------------------------------------------------
 @app.route("/api/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"})
@@ -86,17 +138,38 @@ def health():
 
 @app.route("/api/wallet/create", methods=["POST"])
 def api_create_wallet():
-    """Creates a new wallet: ECDSA keypair + a ZKP identity keypair."""
+    """Creates an ECDSA wallet and opens its account with a demo balance."""
     private_key, public_key, address = generate_wallet()
-    zkp_secret, zkp_public = generate_zkp_keypair()
-
+    register_account(public_key, DEMO_INITIAL_BALANCE)
     return jsonify({
         "private_key": private_key,
         "public_key": public_key,
         "address": address,
-        "zkp_secret": str(zkp_secret),
-        "zkp_public": str(zkp_public),
+        "balance": DEMO_INITIAL_BALANCE,
     })
+
+
+@app.route("/api/wallet/<address>", methods=["GET"])
+def api_wallet_info(address):
+    account = get_account(address)
+    if account is None:
+        return jsonify({"reason": "Unknown wallet address"}), 404
+    return jsonify({
+        "address": account["address"],
+        "balance": account["balance"],
+        "next_nonce": account["next_nonce"],
+    })
+
+
+@app.route("/api/wallet/mint", methods=["POST"])
+def api_mint():
+    """DEMO faucet. Body: { "address": "...", "amount": 100000 }"""
+    data = _json()
+    address = _str_field(data, "address")
+    amount = _amount_field(data)
+    _account_or_404(address)
+    mint(address, amount)
+    return jsonify({"address": address, "balance": get_account(address)["balance"]})
 
 
 @app.route("/api/wallet/split", methods=["POST"])
@@ -135,14 +208,42 @@ def api_recover_wallet():
     return jsonify({"private_key": recovered_hex})
 
 
+# ----------------------------------------------------------------------
+# Payments
+# ----------------------------------------------------------------------
+def _sender_fields(data):
+    """Common payload for /send and the attack endpoints."""
+    sender_address = _str_field(data, "sender_address")
+    fields = {
+        "sender_private_key": _str_field(data, "sender_private_key"),
+        "sender_public_key": _str_field(data, "sender_public_key"),
+        "sender_address": sender_address,
+        "receiver_address": _str_field(data, "receiver_address"),
+        "amount": _amount_field(data),
+    }
+    fields["account"] = _account_or_404(sender_address)
+    return fields
+
+
+def _sign_and_prove(tx, private_key_hex):
+    """What an honest wallet does: ECDSA-sign the tx and ZK-prove key ownership for it."""
+    return sign_transaction(tx, private_key_hex), create_proof(private_key_hex, transaction_digest(tx))
+
+
+def _honest_tx(f, amount=None, nonce=None):
+    return create_transaction(
+        f["sender_address"], f["receiver_address"],
+        f["amount"] if amount is None else amount,
+        f["account"]["next_nonce"] if nonce is None else nonce,
+    )
+
+
 @app.route("/api/transaction/send", methods=["POST"])
 def api_send_transaction():
     """
     Body: {
         "sender_private_key": "...",
         "sender_public_key": "...",
-        "sender_zkp_secret": "...",
-        "sender_zkp_public": "...",
         "sender_address": "...",
         "receiver_address": "...",
         "amount": 500
@@ -150,50 +251,45 @@ def api_send_transaction():
 
     Runs the full pipeline: create -> sign -> ZK-prove -> submit to ledger.
     """
-    data = request.get_json()
+    f = _sender_fields(_json())
 
-    tx = create_transaction(
-        data["sender_address"], data["receiver_address"], data["amount"]
-    )
-    signature = sign_transaction(tx, data["sender_private_key"])
-    proof = create_proof(int(data["sender_zkp_secret"]), int(data["sender_zkp_public"]))
-
-    accepted, reason = submit_transaction(
-        tx, signature, data["sender_public_key"],
-        int(data["sender_zkp_public"]), proof,
-    )
+    tx = _honest_tx(f)
+    signature, proof = _sign_and_prove(tx, f["sender_private_key"])
+    accepted, reason, receipt = submit_transaction(tx, signature, f["sender_public_key"], proof)
 
     response = {
         "accepted": accepted,
         "reason": reason,
         "transaction": tx,
+        "receipt": receipt,
+        "requires_disclosure": False,
     }
 
     # If this transaction crosses the AML threshold, create (and store) a
-    # disclosure package server-side, so it can be "unlocked" later via
-    # the compliance endpoint below -- purely for demo purposes.
-    if accepted and requires_disclosure(data["amount"]):
-        from transaction import hash_transaction
-        tx_hash = hash_transaction(tx)
-        package = create_disclosure_package(tx, _REGULATOR_KEY)
-        _disclosure_packages[tx_hash] = package
+    # disclosure package server-side, keyed by its ledger commitment, so it
+    # can be "unlocked" later via the compliance endpoint -- demo purposes.
+    if accepted and requires_disclosure(tx["amount"]):
+        commitment = receipt["commitment"]
+        _disclosure_packages[commitment] = create_disclosure_package(tx, _REGULATOR_KEY)
         response["requires_disclosure"] = True
-        response["tx_hash"] = tx_hash
-    else:
-        response["requires_disclosure"] = False
+        response["commitment"] = commitment
 
     return jsonify(response)
 
 
 @app.route("/api/ledger", methods=["GET"])
 def api_view_ledger():
-    """Returns everything the ledger actually stores -- hashes only."""
-    rows = view_ledger()
+    """Returns everything the RBI ledger actually stores -- commitments only."""
     return jsonify([
-        {"tx_hash": h, "status": s, "recorded_at": t} for h, s, t in rows
+        {"commitment": c, "status": s, "recorded_at": t,
+         "has_disclosure": c in _disclosure_packages}
+        for c, s, t in view_ledger()
     ])
 
 
+# ----------------------------------------------------------------------
+# Compliance
+# ----------------------------------------------------------------------
 @app.route("/api/compliance/regulator-key", methods=["GET"])
 def api_get_regulator_key():
     """
@@ -207,16 +303,19 @@ def api_get_regulator_key():
 @app.route("/api/compliance/decrypt", methods=["POST"])
 def api_decrypt_disclosure():
     """
-    Body: { "tx_hash": "...", "regulator_key": "..." (hex) }
-    Attempts to decrypt a stored disclosure package.
+    Body: { "commitment": "...", "regulator_key": "..." (hex) }
+    Attempts to decrypt the disclosure package for a ledger entry.
     """
-    data = request.get_json()
-    tx_hash = data["tx_hash"]
-    regulator_key = bytes.fromhex(data["regulator_key"])
+    data = _json()
+    commitment = _str_field(data, "commitment")
+    try:
+        regulator_key = bytes.fromhex(_str_field(data, "regulator_key"))
+    except ValueError:
+        raise BadRequest("Regulator key must be hex") from None
 
-    package = _disclosure_packages.get(tx_hash)
+    package = _disclosure_packages.get(commitment)
     if package is None:
-        return jsonify({"success": False, "reason": "No disclosure package found for this transaction"}), 404
+        return jsonify({"success": False, "reason": "No disclosure package found for this ledger entry"}), 404
 
     try:
         revealed = decrypt_disclosure_package(package, regulator_key)
@@ -230,17 +329,9 @@ def api_decrypt_disclosure():
 # Each performs a REAL attack against the REAL signing/proof/ledger
 # pipeline and returns which stage caught it. Built for live demos.
 # ----------------------------------------------------------------------
-
-def _common_payload_fields(data):
-    return {
-        "sender_private_key": data["sender_private_key"],
-        "sender_public_key": data["sender_public_key"],
-        "sender_zkp_secret": int(data["sender_zkp_secret"]),
-        "sender_zkp_public": int(data["sender_zkp_public"]),
-        "sender_address": data["sender_address"],
-        "receiver_address": data["receiver_address"],
-        "amount": data["amount"],
-    }
+def _attack_result(name, accepted, reason, **extra):
+    return jsonify({"attack": name, "stage_reached": "verify",
+                    "accepted": accepted, "reason": reason, **extra})
 
 
 @app.route("/api/attack/tamper", methods=["POST"])
@@ -251,125 +342,133 @@ def attack_tamper():
     reaches the ledger. The original signature no longer matches the
     tampered data, so the ledger's verify step rejects it.
     """
-    data = request.get_json()
-    f = _common_payload_fields(data)
-
-    original_tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
-    signature = sign_transaction(original_tx, f["sender_private_key"])
-    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
+    f = _sender_fields(_json())
+    original_tx = _honest_tx(f)
+    signature, proof = _sign_and_prove(original_tx, f["sender_private_key"])
 
     tampered_tx = dict(original_tx)
     tampered_tx["amount"] = f["amount"] * 100  # attacker inflates the amount
 
-    accepted, reason = submit_transaction(
-        tampered_tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
-    )
-
-    return jsonify({
-        "attack": "tamper",
-        "stage_reached": "verify",
-        "original_transaction": original_tx,
-        "tampered_transaction": tampered_tx,
-        "accepted": accepted,
-        "reason": reason,
-    })
+    accepted, reason, _ = submit_transaction(tampered_tx, signature, f["sender_public_key"], proof)
+    return _attack_result("tamper", accepted, reason,
+                          original_transaction=original_tx, tampered_transaction=tampered_tx)
 
 
 @app.route("/api/attack/forge-signature", methods=["POST"])
 def attack_forge_signature():
     """
-    Impersonation attack: an attacker, who does NOT have the sender's
-    private key, signs the transaction with their OWN key instead, but
-    claims to be the sender. The ledger verifies the signature against
-    the sender's real public key and rejects it.
+    Forged signature: an attacker, who does NOT have the sender's private
+    key, signs with their OWN key but submits the sender's real public key.
+    The signature doesn't verify against that key.
     """
-    data = request.get_json()
-    f = _common_payload_fields(data)
+    f = _sender_fields(_json())
+    tx = _honest_tx(f)
 
-    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+    attacker_priv, _, attacker_addr = generate_wallet()
+    forged_signature = sign_transaction(tx, attacker_priv)
+    forged_proof = create_proof(attacker_priv, transaction_digest(tx))
+
+    accepted, reason, _ = submit_transaction(tx, forged_signature, f["sender_public_key"], forged_proof)
+    return _attack_result("forge-signature", accepted, reason,
+                          transaction=tx, attacker_address=attacker_addr)
+
+
+@app.route("/api/attack/spoof-sender", methods=["POST"])
+def attack_spoof_sender():
+    """
+    Spoofed sender: the attacker signs AND proves everything correctly --
+    with their own key -- and submits their own public key, while the
+    transaction claims to come from the victim's address. Signature and
+    proof are mathematically valid, so only the ownership check
+    (address == SHA-256(public key)) catches it. Before that check existed,
+    this attack moved real money out of the victim's wallet.
+    """
+    f = _sender_fields(_json())
+    tx = _honest_tx(f)
 
     attacker_priv, attacker_pub, attacker_addr = generate_wallet()
-    forged_signature = sign_transaction(tx, attacker_priv)
+    signature, proof = _sign_and_prove(tx, attacker_priv)
 
-    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
-
-    accepted, reason = submit_transaction(
-        tx, forged_signature, f["sender_public_key"], f["sender_zkp_public"], proof
-    )
-
-    return jsonify({
-        "attack": "forge-signature",
-        "stage_reached": "verify",
-        "transaction": tx,
-        "attacker_address": attacker_addr,
-        "accepted": accepted,
-        "reason": reason,
-    })
+    accepted, reason, _ = submit_transaction(tx, signature, attacker_pub, proof)
+    return _attack_result("spoof-sender", accepted, reason,
+                          transaction=tx, attacker_address=attacker_addr)
 
 
 @app.route("/api/attack/forge-proof", methods=["POST"])
 def attack_forge_proof():
     """
     Forged zero-knowledge proof: the transaction is signed correctly
-    (genuine signature), but instead of a real ZK proof, random guessed
-    numbers are submitted as if they were one. The ledger's proof check
-    rejects it.
+    (genuine signature), but instead of a real ZK proof, guessed values
+    are submitted as if they were one. The ledger's proof check rejects it.
     """
-    import random
-    data = request.get_json()
-    f = _common_payload_fields(data)
-
-    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
+    f = _sender_fields(_json())
+    tx = _honest_tx(f)
     signature = sign_transaction(tx, f["sender_private_key"])
 
-    fake_proof = {"t": random.randrange(1, 2**256), "s": random.randrange(1, 2**256)}
+    _, random_point, _ = generate_wallet()  # any valid curve point as R
+    fake_proof = {"R": random_point, "s": secrets.token_hex(32)}
 
-    accepted, reason = submit_transaction(
-        tx, signature, f["sender_public_key"], f["sender_zkp_public"], fake_proof
-    )
+    accepted, reason, _ = submit_transaction(tx, signature, f["sender_public_key"], fake_proof)
+    return _attack_result("forge-proof", accepted, reason, transaction=tx)
 
-    return jsonify({
-        "attack": "forge-proof",
-        "stage_reached": "verify",
-        "transaction": tx,
-        "accepted": accepted,
-        "reason": reason,
-    })
+
+@app.route("/api/attack/reuse-proof", methods=["POST"])
+def attack_reuse_proof():
+    """
+    Proof reuse: the attacker captures a GENUINE proof from one payment and
+    attaches it to a different payment (100x the amount). Because the proof's
+    challenge hashes the transaction, it only verifies for the original one.
+    """
+    f = _sender_fields(_json())
+    captured_tx = _honest_tx(f)
+    captured_proof = create_proof(f["sender_private_key"], transaction_digest(captured_tx))
+
+    new_tx = _honest_tx(f, amount=f["amount"] * 100)
+    new_signature = sign_transaction(new_tx, f["sender_private_key"])
+
+    accepted, reason, _ = submit_transaction(new_tx, new_signature, f["sender_public_key"], captured_proof)
+    return _attack_result("reuse-proof", accepted, reason,
+                          captured_transaction=captured_tx, transaction=new_tx)
 
 
 @app.route("/api/attack/replay", methods=["POST"])
 def attack_replay():
     """
-    Double-spend / replay attack: a genuine, valid transaction is
-    submitted once (and accepted), then the EXACT same transaction,
-    signature, and proof are submitted again, simulating an attacker
-    replaying a captured payment. The ledger's duplicate check catches
-    the second attempt.
+    Replay attack: a genuine, valid transaction is submitted once (and
+    accepted), then the EXACT same transaction, signature, and proof are
+    submitted again, simulating an attacker replaying a captured payment.
+    The nonce has already been used, so the ledger rejects it.
     """
-    data = request.get_json()
-    f = _common_payload_fields(data)
+    f = _sender_fields(_json())
+    tx = _honest_tx(f)
+    signature, proof = _sign_and_prove(tx, f["sender_private_key"])
 
-    tx = create_transaction(f["sender_address"], f["receiver_address"], f["amount"])
-    signature = sign_transaction(tx, f["sender_private_key"])
-    proof = create_proof(f["sender_zkp_secret"], f["sender_zkp_public"])
+    first_accepted, first_reason, _ = submit_transaction(tx, signature, f["sender_public_key"], proof)
+    second_accepted, second_reason, _ = submit_transaction(tx, signature, f["sender_public_key"], proof)
 
-    first_accepted, first_reason = submit_transaction(
-        tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
+    return _attack_result(
+        "replay", second_accepted, second_reason, transaction=tx,
+        first_attempt={"accepted": first_accepted, "reason": first_reason},
+        second_attempt={"accepted": second_accepted, "reason": second_reason},
     )
-    second_accepted, second_reason = submit_transaction(
-        tx, signature, f["sender_public_key"], f["sender_zkp_public"], proof
-    )
 
-    return jsonify({
-        "attack": "replay",
-        "stage_reached": "verify",
-        "transaction": tx,
-        "first_attempt": {"accepted": first_accepted, "reason": first_reason},
-        "second_attempt": {"accepted": second_accepted, "reason": second_reason},
-        "accepted": second_accepted,
-        "reason": second_reason,
-    })
 
+@app.route("/api/attack/overspend", methods=["POST"])
+def attack_overspend():
+    """
+    Overspend: a perfectly signed and proven payment for MORE than the
+    sender's balance (balance + Rs 1). Every cryptographic check passes;
+    the ledger's funds check rejects it. Before balances existed, a wallet
+    could send any amount, including negative amounts.
+    """
+    f = _sender_fields(_json())
+    amount = f["account"]["balance"] + 1
+    tx = _honest_tx(f, amount=amount)
+    signature, proof = _sign_and_prove(tx, f["sender_private_key"])
+
+    accepted, reason, _ = submit_transaction(tx, signature, f["sender_public_key"], proof)
+    return _attack_result("overspend", accepted, reason,
+                          transaction=tx, balance=f["account"]["balance"])
 
 
 if __name__ == "__main__":

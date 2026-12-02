@@ -9,35 +9,44 @@ real transaction flow, matching our architecture diagram:
     User wallet --> signs tx + builds ZK proof
                 --> HSM/key layer (Shamir, already built in Step 3)
                 --> ZKP Verifier checks the proof
-                --> RBI Ledger records ONLY a proof-hash (not raw data)
+                --> RBI Ledger records ONLY a salted commitment (not raw data)
 
-CONCEPT USED: Hashing (SHA-256) + combining previous concepts together
+TWO-TIER MODEL (like the real e-Rupee):
+RBI issues the currency; banks/intermediaries hold customer accounts.
+We model both tiers in one SQLite file, as two deliberately separate tables:
 
-WHY THE LEDGER ONLY STORES A HASH:
-This is the actual privacy mechanism in practice. If the ledger stored
-the full transaction (sender, receiver, amount), anyone with ledger
-access could see everyone's complete financial history -- this is
-exactly Problem 1 (privacy leakage) from our problem statement.
+    accounts  -> the INTERMEDIARY tier: address, public key, balance, nonce.
+                 Needed so you cannot spend money you do not have.
+    ledger    -> the RBI tier: ONLY a commitment, a status and a timestamp.
+                 No sender, receiver or amount -- this is the privacy layer.
 
-Instead, our ledger stores ONLY:
-    - the transaction's hash (a fingerprint, not the data itself)
-    - a status (VALID / REJECTED)
-    - a timestamp
+WHY THE LEDGER STORES A *SALTED* COMMITMENT, NOT A PLAIN HASH:
+A plain SHA-256 of (sender, receiver, amount, nonce, time) LOOKS opaque,
+but its inputs are guessable: an insider who knows two addresses can try
+every plausible amount until a hash matches. So the ledger stores
 
-This is enough to prove "this transaction happened and was verified"
-without exposing WHO paid WHOM how much. We use SQLite here (a small,
-file-based database) to make this feel like a real persistent ledger
-rather than just a Python list that disappears when the program ends.
+    commitment = SHA-256( random 32-byte salt || transaction digest )
 
-DOUBLE-SPEND PROTECTION:
-Before accepting a transaction, the ledger checks whether this exact
-transaction hash has ALREADY been recorded. If so, it's a double-spend
-attempt (the same "token" being spent twice) and gets rejected. This
-directly defends against the double-spend threat from our threat model.
+and hands the salt back to the sender as a receipt (the ledger keeps no
+copy). Without the salt there is nothing to brute-force; with it, the
+sender can later prove exactly which transaction a ledger row refers to.
+
+WHAT A TRANSACTION MUST PASS (in order):
+    1. Well-formed: positive whole-rupee amount, sender != receiver
+    2. Ownership:   sender address == SHA-256(public key)[:20]
+    3. Signature:   ECDSA over the transaction digest      (Step 4)
+    4. ZK proof:    Schnorr proof of the wallet key, bound to this tx (Step 5)
+    5. Replay:      nonce == the sender's next unused nonce
+    6. Funds:       sender balance >= amount  (stops double-spending:
+                    the same rupees cannot leave the account twice)
+Steps 5-6 and the balance update run inside ONE database transaction, so
+two concurrent payments cannot both pass the funds check.
 """
 
 import sys
 import os
+import hashlib
+import secrets
 import sqlite3
 import time
 
@@ -46,152 +55,304 @@ import time
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "wallet"))
 sys.path.append(os.path.join(os.path.dirname(__file__), "..", "zkp"))
 
-from transaction import hash_transaction, verify_transaction   # from wallet/
-from schnorr_proof import verify_proof                          # from zkp/
+from key_generation import address_from_public_key                 # from wallet/
+from transaction import transaction_digest, verify_transaction     # from wallet/
+from schnorr_proof import verify_proof                             # from zkp/
 
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "rbi_ledger.db")
+# Overridable so tests can point the API at a throwaway database.
+DB_PATH = os.environ.get(
+    "ERUPEE_DB_PATH", os.path.join(os.path.dirname(__file__), "rbi_ledger.db")
+)
+
+# Bump when the table layout changes; older databases are rebuilt.
+_SCHEMA_VERSION = 2
+
+
+def _connect(db_path):
+    # isolation_level=None -> we issue BEGIN/COMMIT ourselves, so the
+    # check-then-update in submit_transaction is truly atomic.
+    return sqlite3.connect(db_path, isolation_level=None, timeout=10)
 
 
 def init_ledger(db_path=DB_PATH):
     """
-    Creates the ledger database (and table) if it doesn't already exist.
-    Notice the table ONLY has: tx_hash, status, recorded_at.
-    There is deliberately NO column for sender, receiver, or amount.
+    Creates the ledger database (and tables) if they don't already exist.
+    Notice the `ledger` table has NO column for sender, receiver or amount.
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS ledger (
-            tx_hash TEXT PRIMARY KEY,
-            status TEXT NOT NULL,
-            recorded_at REAL NOT NULL
+    conn = _connect(db_path)
+    try:
+        (version,) = conn.execute("PRAGMA user_version").fetchone()
+        if version != _SCHEMA_VERSION:
+            # Demo data only: an old-format ledger is simply rebuilt.
+            conn.execute("DROP TABLE IF EXISTS ledger")
+            conn.execute("DROP TABLE IF EXISTS accounts")
+            conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS accounts (
+                address     TEXT PRIMARY KEY,
+                public_key  TEXT NOT NULL,
+                balance     INTEGER NOT NULL CHECK (balance >= 0),
+                next_nonce  INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ledger (
+                commitment  TEXT PRIMARY KEY,
+                status      TEXT NOT NULL,
+                recorded_at REAL NOT NULL
+            )
+        """)
+    finally:
+        conn.close()
+
+
+def _is_positive_int(value):
+    # bool is a subclass of int in Python, so exclude it explicitly
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+# ----------------------------------------------------------------------
+# INTERMEDIARY TIER: accounts and balances
+# ----------------------------------------------------------------------
+def register_account(public_key_hex, initial_balance=0, db_path=DB_PATH):
+    """
+    Opens an account for a wallet. The address is DERIVED from the public
+    key here, never taken on trust from the caller.
+    Returns the address.
+    """
+    if not isinstance(initial_balance, int) or isinstance(initial_balance, bool) or initial_balance < 0:
+        raise ValueError("initial_balance must be a non-negative integer")
+    address = address_from_public_key(public_key_hex)
+    conn = _connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO accounts (address, public_key, balance) VALUES (?, ?, ?)",
+            (address, public_key_hex, initial_balance),
         )
-    """)
-    conn.commit()
-    conn.close()
+    except sqlite3.IntegrityError:
+        raise ValueError("account already exists") from None
+    finally:
+        conn.close()
+    return address
 
 
-def _is_duplicate(tx_hash, db_path=DB_PATH):
-    """Checks whether this transaction hash has already been recorded."""
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute("SELECT 1 FROM ledger WHERE tx_hash = ?", (tx_hash,))
-    result = cursor.fetchone()
-    conn.close()
-    return result is not None
+def mint(address, amount, db_path=DB_PATH):
+    """DEMO faucet: RBI issues new e-Rupees into an account."""
+    if not _is_positive_int(amount):
+        raise ValueError("amount must be a positive whole number of rupees")
+    conn = _connect(db_path)
+    try:
+        cur = conn.execute(
+            "UPDATE accounts SET balance = balance + ? WHERE address = ?", (amount, address)
+        )
+        if cur.rowcount == 0:
+            raise ValueError("unknown account")
+    finally:
+        conn.close()
 
 
-def _record(tx_hash, status, db_path=DB_PATH):
-    """Writes ONLY the hash + status + timestamp to the ledger."""
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO ledger (tx_hash, status, recorded_at) VALUES (?, ?, ?)",
-        (tx_hash, status, time.time()),
-    )
-    conn.commit()
-    conn.close()
+def get_account(address, db_path=DB_PATH):
+    """Returns {address, public_key, balance, next_nonce} or None."""
+    conn = _connect(db_path)
+    try:
+        row = conn.execute(
+            "SELECT address, public_key, balance, next_nonce FROM accounts WHERE address = ?",
+            (address,),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        return None
+    return dict(zip(("address", "public_key", "balance", "next_nonce"), row))
+
+
+def get_next_nonce(address, db_path=DB_PATH):
+    account = get_account(address, db_path)
+    if account is None:
+        raise ValueError("unknown account")
+    return account["next_nonce"]
+
+
+# ----------------------------------------------------------------------
+# RBI TIER: the verifier pipeline and the commitment-only ledger
+# ----------------------------------------------------------------------
+def make_commitment(tx_digest, salt):
+    return hashlib.sha256(salt + tx_digest).hexdigest()
 
 
 def submit_transaction(transaction, signature_hex, sender_public_key_hex,
-                        zkp_public_y, zkp_proof, db_path=DB_PATH):
+                       zkp_proof, db_path=DB_PATH):
     """
-    The full verifier pipeline. A transaction is only accepted onto the
-    ledger if ALL of these pass, in order:
-
-        1. Digital signature is valid       (Step 4 -- authenticity/integrity)
-        2. Zero-knowledge proof is valid    (Step 5 -- proves ownership
-                                              without exposing the secret)
-        3. Not a duplicate / double-spend   (Step 6 -- ledger's own check)
+    The full verifier pipeline (see the module docstring for the order).
 
     Returns:
-        (accepted: bool, reason: str)
+        (accepted: bool, reason: str, receipt: dict | None)
+        receipt = {"commitment", "salt", "tx_hash"} when accepted. The salt
+        is the sender's proof of which ledger row is theirs; the ledger
+        does not keep it.
     """
-    tx_hash = hash_transaction(transaction)
+    # --- Check 1: well-formed ---
+    try:
+        sender = transaction["sender"]
+        receiver = transaction["receiver"]
+        amount = transaction["amount"]
+        nonce = transaction["nonce"]
+    except (KeyError, TypeError):
+        return False, "REJECTED: malformed transaction", None
+    if not _is_positive_int(amount):
+        return False, "REJECTED: amount must be a positive whole number of rupees", None
+    if not isinstance(nonce, int) or isinstance(nonce, bool) or nonce < 0:
+        return False, "REJECTED: malformed nonce", None
+    if sender == receiver:
+        return False, "REJECTED: sender and receiver are the same wallet", None
 
-    # --- Check 1: Signature ---
+    # --- Check 2: does this public key own the sender address? ---
+    try:
+        owner = address_from_public_key(sender_public_key_hex)
+    except (ValueError, TypeError):
+        return False, "REJECTED: malformed public key", None
+    if owner != sender:
+        return False, ("REJECTED: public key does not own the sender address "
+                       "(impersonation attempt)"), None
+
+    # --- Check 3: signature ---
     if not verify_transaction(transaction, signature_hex, sender_public_key_hex):
-        return False, "REJECTED: invalid or forged signature"
+        return False, "REJECTED: invalid or forged signature", None
 
-    # --- Check 2: Zero-Knowledge Proof ---
-    if not verify_proof(zkp_public_y, zkp_proof):
-        return False, "REJECTED: invalid zero-knowledge proof"
+    # --- Check 4: zero-knowledge proof, bound to THIS transaction ---
+    tx_digest = transaction_digest(transaction)
+    if not verify_proof(sender_public_key_hex, zkp_proof, tx_digest):
+        return False, ("REJECTED: invalid zero-knowledge proof "
+                       "(forged, or copied from another transaction)"), None
 
-    # --- Check 3: Double-spend check ---
-    if _is_duplicate(tx_hash, db_path):
-        return False, "REJECTED: duplicate transaction (double-spend attempt)"
+    # --- Checks 5-6 + settlement, atomically ---
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")  # take the write lock before reading
+        row = conn.execute(
+            "SELECT balance, next_nonce FROM accounts WHERE address = ?", (sender,)
+        ).fetchone()
+        if row is None:
+            conn.execute("ROLLBACK")
+            return False, "REJECTED: unknown sender account", None
+        balance, next_nonce = row
 
-    # All checks passed -- record ONLY the hash, nothing else
-    _record(tx_hash, "VALID", db_path)
-    return True, f"ACCEPTED: transaction recorded with hash {tx_hash[:16]}..."
+        if conn.execute("SELECT 1 FROM accounts WHERE address = ?", (receiver,)).fetchone() is None:
+            conn.execute("ROLLBACK")
+            return False, "REJECTED: unknown receiver account", None
+
+        if nonce < next_nonce:
+            conn.execute("ROLLBACK")
+            return False, ("REJECTED: nonce already used "
+                           "(replay of an earlier transaction)"), None
+        if nonce > next_nonce:
+            conn.execute("ROLLBACK")
+            return False, f"REJECTED: out-of-order nonce (expected {next_nonce})", None
+
+        if balance < amount:
+            conn.execute("ROLLBACK")
+            return False, ("REJECTED: insufficient funds "
+                           "(cannot spend more than the balance)"), None
+
+        salt = secrets.token_bytes(32)
+        commitment = make_commitment(tx_digest, salt)
+        conn.execute(
+            "UPDATE accounts SET balance = balance - ?, next_nonce = next_nonce + 1 WHERE address = ?",
+            (amount, sender),
+        )
+        conn.execute(
+            "UPDATE accounts SET balance = balance + ? WHERE address = ?", (amount, receiver)
+        )
+        conn.execute(
+            "INSERT INTO ledger (commitment, status, recorded_at) VALUES (?, ?, ?)",
+            (commitment, "VALID", time.time()),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+    finally:
+        conn.close()
+
+    receipt = {"commitment": commitment, "salt": salt.hex(), "tx_hash": tx_digest.hex()}
+    return True, f"ACCEPTED: recorded as commitment {commitment[:16]}...", receipt
 
 
 def view_ledger(db_path=DB_PATH):
     """
-    Prints the full ledger -- demonstrating that only hashes are stored,
-    never the actual sender, receiver, or amount.
+    Returns the full RBI ledger -- demonstrating that only commitments are
+    stored, never the actual sender, receiver, or amount.
     """
-    conn = sqlite3.connect(db_path)
-    cursor = conn.cursor()
-    cursor.execute("SELECT tx_hash, status, recorded_at FROM ledger")
-    rows = cursor.fetchall()
-    conn.close()
-    return rows
+    conn = _connect(db_path)
+    try:
+        return conn.execute(
+            "SELECT commitment, status, recorded_at FROM ledger ORDER BY recorded_at"
+        ).fetchall()
+    finally:
+        conn.close()
 
 
 # ----------------------------------------------------------------------
 # DEMO / TEST -- runs only if you execute this file directly
-# (python ledger/mock_ledger.py)
+# (python ledger/mock_ledger.py). Uses a throwaway database so it never
+# touches the API server's ledger.
 # ----------------------------------------------------------------------
 if __name__ == "__main__":
+    import tempfile
     from key_generation import generate_wallet
     from transaction import create_transaction, sign_transaction
-    from schnorr_proof import generate_zkp_keypair, create_proof
+    from schnorr_proof import create_proof
 
-    # Start with a clean ledger each demo run
-    if os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
-    init_ledger()
+    demo_db = os.path.join(tempfile.mkdtemp(), "demo_ledger.db")
+    init_ledger(demo_db)
 
     print("=" * 60)
     print("STEP 6 DEMO: Full transaction flow through the ledger")
     print("=" * 60)
 
-    # 1. Set up Alice's wallet + her ZKP keypair (proves ownership)
+    # 1. Alice and Bob open accounts; Alice starts with Rs 1,000
     alice_priv, alice_pub, alice_address = generate_wallet()
     bob_priv, bob_pub, bob_address = generate_wallet()
-    zkp_secret, zkp_public = generate_zkp_keypair()
+    register_account(alice_pub, 1000, demo_db)
+    register_account(bob_pub, 0, demo_db)
 
-    # 2. Alice creates and signs a transaction
-    tx = create_transaction(alice_address, bob_address, amount=750)
+    # 2. Alice creates, signs and proves a transaction
+    tx = create_transaction(alice_address, bob_address, amount=750,
+                            nonce=get_next_nonce(alice_address, demo_db))
     signature = sign_transaction(tx, alice_priv)
-    zkp_proof = create_proof(zkp_secret, zkp_public)
+    zkp_proof = create_proof(alice_priv, transaction_digest(tx))
 
-    print(f"\nAlice sends 750 e-Rupees to Bob.")
-    print("(This amount is only known to Alice's wallet -- the ledger below")
-    print(" will NOT show 750, or Alice's/Bob's addresses, anywhere.)")
+    print(f"\nAlice (balance Rs 1,000) sends Rs 750 to Bob.")
+    print("(The ledger below will NOT show 750, or either address, anywhere.)")
 
-    # 3. Submit to the ledger -- this runs signature + ZKP + double-spend checks
     print(f"\n[SUBMISSION 1] First time submitting this transaction...")
-    accepted, reason = submit_transaction(tx, signature, alice_pub, zkp_public, zkp_proof)
+    accepted, reason, receipt = submit_transaction(tx, signature, alice_pub, zkp_proof, demo_db)
     print(f"Result: {reason}")
 
-    # 4. ATTACK SIMULATION: replay the exact same transaction again (double-spend)
-    print(f"\n[SUBMISSION 2] Re-submitting the SAME transaction again (double-spend attempt)...")
-    accepted2, reason2 = submit_transaction(tx, signature, alice_pub, zkp_public, zkp_proof)
+    # 3. ATTACK: replay the exact same transaction
+    print(f"\n[SUBMISSION 2] Replaying the SAME transaction...")
+    accepted2, reason2, _ = submit_transaction(tx, signature, alice_pub, zkp_proof, demo_db)
     print(f"Result: {reason2}")
 
-    # 5. Show what the ledger actually stores
+    # 4. ATTACK: spend the same rupees again in a NEW transaction
+    print(f"\n[SUBMISSION 3] A new Rs 750 payment (only Rs 250 left)...")
+    tx3 = create_transaction(alice_address, bob_address, amount=750,
+                             nonce=get_next_nonce(alice_address, demo_db))
+    accepted3, reason3, _ = submit_transaction(
+        tx3, sign_transaction(tx3, alice_priv), alice_pub,
+        create_proof(alice_priv, transaction_digest(tx3)), demo_db)
+    print(f"Result: {reason3}")
+
     print(f"\n--- What the RBI ledger actually contains ---")
-    rows = view_ledger()
-    for tx_hash, status, recorded_at in rows:
-        print(f"  hash: {tx_hash[:24]}...  status: {status}  time: {recorded_at:.2f}")
+    for commitment, status, recorded_at in view_ledger(demo_db):
+        print(f"  commitment: {commitment[:24]}...  status: {status}  time: {recorded_at:.2f}")
     print("\nNotice: no sender, no receiver, no amount is visible above.")
-    print("This is the privacy guarantee our architecture provides.")
 
     print("\n" + "=" * 60)
     print("SUMMARY")
     print("=" * 60)
-    print(f"First submission accepted:        {'PASSED' if accepted else 'FAILED'}")
-    print(f"Double-spend correctly rejected:  {'PASSED' if not accepted2 else 'FAILED'}")
+    print(f"First submission accepted:     {'PASSED' if accepted else 'FAILED'}")
+    print(f"Replay correctly rejected:     {'PASSED' if not accepted2 else 'FAILED'}")
+    print(f"Overspend correctly rejected:  {'PASSED' if not accepted3 else 'FAILED'}")

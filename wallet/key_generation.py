@@ -52,9 +52,22 @@ def generate_wallet():
 
     # Step 4: Create a short "wallet address" by hashing the public key
     # (SHA-256), similar in spirit to how crypto wallets derive addresses.
-    wallet_address = hashlib.sha256(public_key.to_string()).hexdigest()[:20]
+    wallet_address = address_from_public_key(public_key_hex)
 
     return private_key_hex, public_key_hex, wallet_address
+
+
+def address_from_public_key(public_key_hex):
+    """
+    Derives the wallet address from a public key: the first 20 hex chars of
+    SHA-256(public key).
+
+    The ledger uses this to check that whoever signs a payment actually OWNS
+    the sender address. Without that check, an attacker could sign a payment
+    "from Alice" with their own key, submit their own public key, and the
+    signature would verify.
+    """
+    return hashlib.sha256(bytes.fromhex(public_key_hex)).hexdigest()[:20]
 
 
 def load_private_key(private_key_hex):

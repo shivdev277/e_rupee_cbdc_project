@@ -2,8 +2,8 @@ import { useState } from "react";
 import { api } from "../api";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
-export default function ComplianceTab({ pendingTxHash }) {
-  const [txHash, setTxHash] = useState(pendingTxHash || "");
+export default function ComplianceTab({ pendingCommitment }) {
+  const [commitment, setCommitment] = useState(pendingCommitment || "");
   const [regulatorKey, setRegulatorKey] = useState("");
   const [keyKind, setKeyKind] = useState(null); // "correct" | "wrong" | null
   const [result, setResult] = useState(null);
@@ -28,11 +28,11 @@ export default function ComplianceTab({ pendingTxHash }) {
   }
 
   async function attemptDecrypt() {
-    if (!txHash || !regulatorKey) return;
+    if (!commitment || !regulatorKey) return;
     setBusy(true);
     setResult(null);
     try {
-      const { data } = await api.decryptDisclosure(txHash, regulatorKey);
+      const { data } = await api.decryptDisclosure(commitment, regulatorKey);
       setResult(data);
       toast(
         data.success ? "Package decrypted with the regulator key" : "Decryption blocked",
@@ -66,16 +66,16 @@ export default function ComplianceTab({ pendingTxHash }) {
           <h3>
             <Icon name={tx ? "unlock" : "lock"} size={18} /> Unlock a large transaction
           </h3>
-          {pendingTxHash && <span className="tag gold">Package waiting from Send tab</span>}
+          {pendingCommitment && <span className="tag gold">Package waiting from Send tab</span>}
         </div>
 
         <div className="field-row">
           <div className="field">
-            <label htmlFor="cmp-hash">Transaction hash</label>
+            <label htmlFor="cmp-hash">Ledger commitment</label>
             <input
               id="cmp-hash"
-              value={txHash}
-              onChange={(e) => setTxHash(e.target.value)}
+              value={commitment}
+              onChange={(e) => setCommitment(e.target.value)}
               placeholder="Send a ₹2,00,000+ transaction first"
             />
           </div>
@@ -112,7 +112,7 @@ export default function ComplianceTab({ pendingTxHash }) {
             <Icon name="key" size={14} />
             Load regulator key (demo only)
           </button>
-          <button className="btn gold" onClick={attemptDecrypt} disabled={busy || !txHash || !regulatorKey}>
+          <button className="btn gold" onClick={attemptDecrypt} disabled={busy || !commitment || !regulatorKey}>
             {busy ? <Spinner /> : <Icon name="unlock" size={16} />}
             {busy ? "Decrypting…" : "Decrypt package"}
           </button>

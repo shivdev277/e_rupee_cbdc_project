@@ -41,7 +41,7 @@ All arithmetic is done modulo a large prime number, which keeps the
 numbers bounded and the scheme cryptographically sound.
 """
 
-import random
+import secrets
 
 # A large prime number (bigger than any private key we will split).
 # This defines the finite field we do arithmetic in.
@@ -76,8 +76,11 @@ def split_secret(secret_int, threshold, total_shares, prime=_PRIME):
         raise ValueError("Threshold cannot be greater than total shares.")
 
     # Coefficient[0] is the secret itself. The rest are random.
+    # `secrets` is a cryptographically secure RNG. Python's `random` module
+    # (Mersenne Twister) is predictable from its outputs, which would let an
+    # attacker who sees some shares predict the coefficients.
     coefficients = [secret_int] + [
-        random.randrange(0, prime) for _ in range(threshold - 1)
+        secrets.randbelow(prime) for _ in range(threshold - 1)
     ]
 
     shares = []
