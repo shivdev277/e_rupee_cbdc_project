@@ -468,7 +468,7 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
         {wallets.length < 3 && (
           <p className="hint">
             <Icon name="info" size={14} />
-            Create three wallets to try the double-spend: Alice pays Bob, then the same coin to Wallet C.
+            Create three wallets to try the double-spend: Alice pays Bob, then the same coin to Carol.
           </p>
         )}
       </div>
@@ -589,10 +589,10 @@ export default function OfflineTab({ wallets, offline, setOffline, config, setCo
           <li>Switch both phones to airplane mode.</li>
           <li>Alice shows a ₹200 QR, Bob scans it: every check passes with no network.</li>
           <li>
-            Switch the receiving phone to Wallet C, tick <em>Tampered wallet</em> and pay ₹200 again. The
+            Switch the receiving phone to Carol, tick <em>Tampered wallet</em> and pay ₹200 again. The
             same coin is accepted offline, because no phone can know.
           </li>
-          <li>Turn the network back on and sync Bob, then Wallet C: the ledger names Alice and freezes her.</li>
+          <li>Turn the network back on and sync Bob, then Carol: the ledger names Alice and freezes her.</li>
         </ol>
         <div className="callout">
           <Icon name="info" size={16} />

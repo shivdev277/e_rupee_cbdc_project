@@ -144,3 +144,12 @@ def test_offline_double_spend_over_http(client):
     assert client.get(f"/api/wallet/{alice['address']}").get_json()["frozen"] is True
     assert any(f["cheater"] == alice["address"] for f in client.get("/api/offline/frauds").get_json())
     assert client.post("/api/offline/sync", json={"payments": "nope"}).status_code == 400
+
+
+def test_demo_reset_wipes_ledger(client):
+    alice, bob = _wallet(client), _wallet(client)
+    client.post("/api/transaction/send", json=_payload(alice, bob, 10))
+    assert client.get("/api/ledger").get_json()
+    assert client.post("/api/demo/reset").get_json() == {"reset": True}
+    assert client.get("/api/ledger").get_json() == []
+    assert client.get(f"/api/wallet/{alice['address']}").status_code == 404

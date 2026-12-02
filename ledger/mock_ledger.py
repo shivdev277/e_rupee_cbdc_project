@@ -150,6 +150,16 @@ def init_ledger(db_path=DB_PATH):
         conn.close()
 
 
+def reset_ledger(db_path=DB_PATH):
+    """DEMO: wipe every table and start a fresh, empty ledger."""
+    conn = _connect(db_path)
+    try:
+        conn.execute("PRAGMA user_version = 0")  # forces init_ledger to rebuild
+    finally:
+        conn.close()
+    init_ledger(db_path)
+
+
 def _is_positive_int(value):
     # bool is a subclass of int in Python, so exclude it explicitly
     return isinstance(value, int) and not isinstance(value, bool) and value > 0

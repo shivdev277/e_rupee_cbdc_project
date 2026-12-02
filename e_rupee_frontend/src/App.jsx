@@ -9,8 +9,10 @@ import ComplianceTab from "./components/ComplianceTab";
 import AttackTab from "./components/AttackTab";
 import OfflineTab from "./components/OfflineTab";
 import { Icon, ToastProvider } from "./components/ui";
+import { clearStored, usePersistentState } from "./usePersistentState";
 
-const WALLET_LABELS = ["Wallet A (Alice)", "Wallet B (Bob)", "Wallet C", "Wallet D", "Wallet E"];
+const WALLET_LABELS = ["Wallet A (Alice)", "Wallet B (Bob)", "Wallet C (Carol)", "Wallet D", "Wallet E"];
+const STORED_KEYS = ["tab", "wallets", "offline-phones", "offline-config"];
 
 function useBackendStatus() {
   const [status, setStatus] = useState("checking");
@@ -80,21 +82,34 @@ function Hero({ backend, theme, onToggleTheme }) {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("wallet");
-  const [wallets, setWallets] = useState([]);
+  const [activeTab, setActiveTab] = usePersistentState("tab", "wallet");
+  const [wallets, setWallets] = usePersistentState("wallets", []);
   const [pendingCommitment, setPendingCommitment] = useState("");
   // Offline phones (coins, inbox, airplane mode) per wallet address, and the
-  // RBI issuer config they cached while online. Lifted here so it survives
-  // switching tabs.
-  const [offlinePhones, setOfflinePhones] = useState({});
-  const [offlineConfig, setOfflineConfig] = useState(null);
+  // RBI issuer config they cached while online. Kept here, and in browser
+  // storage, so coins survive switching tabs and refreshing the page.
+  const [offlinePhones, setOfflinePhones] = usePersistentState("offline-phones", {});
+  const [offlineConfig, setOfflineConfig] = usePersistentState("offline-config", null);
   const backend = useBackendStatus();
   const [theme, toggleTheme] = useTheme();
 
   function handleCreateWallet(walletData) {
-    const label = WALLET_LABELS[wallets.length] || `Wallet ${wallets.length + 1}`;
-    setWallets((prev) => [...prev, { ...walletData, label }]);
-    return label;
+    let label;
+    setWallets((prev) => {
+      label = WALLET_LABELS[prev.length] || `Wallet ${prev.length + 1}`;
+      return [...prev, { ...walletData, label }];
+    });
+    return label || WALLET_LABELS[wallets.length] || `Wallet ${wallets.length + 1}`;
+  }
+
+  // Wipes the sandbox ledger on the server and everything saved in this browser.
+  async function handleResetDemo() {
+    await api.resetDemo();
+    clearStored(STORED_KEYS);
+    setWallets([]);
+    setOfflinePhones({});
+    setOfflineConfig(null);
+    setPendingCommitment("");
   }
 
   // Balances live on the backend; re-read them after anything that moves money.
@@ -111,11 +126,17 @@ export default function App() {
     setWallets((prev) =>
       prev.map((w) =>
         w.address in byAddress
-          ? { ...w, balance: byAddress[w.address].balance, frozen: byAddress[w.address].frozen }
-          : w
+          ? { ...w, balance: byAddress[w.address].balance, frozen: byAddress[w.address].frozen, missing: false }
+          : { ...w, missing: true }
       )
     );
   }
+
+  // After a refresh, re-read balances once for the wallets restored from storage.
+  useEffect(() => {
+    if (wallets.length) refreshBalances();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <ToastProvider>
@@ -130,6 +151,7 @@ export default function App() {
                 wallets={wallets}
                 onCreateWallet={handleCreateWallet}
                 onBalancesChanged={refreshBalances}
+                onResetDemo={handleResetDemo}
               />
             )}
             {activeTab === "send" && (

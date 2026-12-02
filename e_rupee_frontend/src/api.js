@@ -25,6 +25,8 @@ export const api = {
 
   createWallet: () => post("/api/wallet/create"),
 
+  resetDemo: () => post("/api/demo/reset"),
+
   getWallet: (address) => request(`/api/wallet/${address}`),
 
   mint: (address, amount) => post("/api/wallet/mint", { address, amount }),

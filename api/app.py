@@ -15,6 +15,7 @@ endpoints. No new cryptography is introduced here -- this file is
 purely "plumbing" that lets a web UI reach the real logic underneath.
 
 ENDPOINTS PROVIDED:
+    POST /api/demo/reset           -> DEMO ONLY: wipe the sandbox ledger
     POST /api/wallet/create        -> create + register a wallet (demo balance)
     GET  /api/wallet/<address>     -> balance and next nonce
     POST /api/wallet/mint          -> DEMO faucet: issue e-Rupees to a wallet
@@ -67,7 +68,7 @@ from shamir_secret_sharing import (
 from transaction import create_transaction, sign_transaction, transaction_digest
 from schnorr_proof import create_proof
 from mock_ledger import (
-    init_ledger, register_account, mint, get_account,
+    init_ledger, reset_ledger, register_account, mint, get_account,
     submit_transaction, view_ledger,
 )
 from aml_module import (
@@ -143,6 +144,17 @@ def _account_or_404(address):
 @app.route("/api/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok"})
+
+
+@app.route("/api/demo/reset", methods=["POST"])
+def api_reset_demo():
+    """
+    DEMO ONLY: wipe the sandbox ledger (accounts, entries, offline coins) so a
+    presentation can start clean. Obviously never part of a real system.
+    """
+    reset_ledger()
+    _disclosure_packages.clear()
+    return jsonify({"reset": True})
 
 
 @app.route("/api/wallet/create", methods=["POST"])
