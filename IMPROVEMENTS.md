@@ -1,74 +1,116 @@
-# Improvement Roadmap
+# Improvement Roadmap (demo-focused)
 
-Working branch: `improvements`. Findings below were verified by running the
-code, not just by reading it.
+Working branch: `improvements`. This is a demonstration project, so the
+priority is: (1) nothing on stage should be false, (2) the demo should be
+robust and impressive, (3) one clear novelty feature, **offline payments**.
+Production-grade engineering (packaging, full CI, HSMs) is out of scope.
 
-## Phase 1: Security flaws (the attack demo currently overclaims)
+---
 
-| # | Issue | Where | Verified |
-|---|-------|-------|----------|
-| 1 | **Anyone can spend from any address.** The ledger checks the signature against a public key *supplied by the submitter* and never checks that `sender == sha256(pubkey)[:20]`. An attacker signs a tx "from Alice" with their own key and it is accepted. | `ledger/mock_ledger.py:114` | Yes |
-| 2 | **ZKP proves nothing about the wallet or the tx.** `zkp_public_y` comes from the submitter, isn't tied to the wallet, and the Fiat-Shamir challenge doesn't hash the tx. One proof can be reused for any transaction. | `zkp/schnorr_proof.py:84`, `ledger/mock_ledger.py:118` | Yes |
-| 3 | **Non-cryptographic RNG.** `random` (Mersenne Twister) generates Shamir coefficients, Schnorr secrets and Schnorr nonces. MT output is predictable, and predictable nonces leak the secret. Use `secrets`. | `shamir_secret_sharing.py:80`, `schnorr_proof.py:79,106` | Read |
-| 4 | **Weak Schnorr group.** `p = 2^256-189` is prime but not a safe prime (`p-1 = 2·3·29·222587·…`), the generator's order is unverified, and 256-bit finite-field discrete log is far below modern strength. Fix: run Schnorr on secp256k1 using the wallet's own key, which also fixes #2. | `schnorr_proof.py:67` | Yes |
-| 5 | **ECDSA hashes with SHA-1.** python-ecdsa defaults to `hashfunc=sha1`, and the code signs the *hex string* of a SHA-256 digest. Use `sign_digest_deterministic(..., hashfunc=sha256)` (RFC 6979). | `wallet/transaction.py:82` | Yes |
-| 6 | **No balances.** There is no account or UTXO model, so you can send ₹10⁹ from an empty wallet, or a negative amount. The "double-spend" check is only replay detection: a re-created tx gets a new timestamp and a new hash. | `mock_ledger.py`, `api/app.py:155` | Yes |
-| 7 | **Ledger privacy is brute-forceable.** `tx_hash = sha256(sender, receiver, amount, timestamp)` hashes low-entropy data, so an insider who knows the candidate addresses can enumerate amounts and timestamps. Test #6 only checks for a substring in the hash. Use a salted commitment (random blinding factor), or ideally Pedersen commitments. | `mock_ledger.py:111`, `tests/attack_simulations.py:155` | Read |
-| 8 | **Compliance bypasses.** Disclosure happens server-side and only after acceptance. Packages are kept in memory and lost on restart. The ciphertext isn't bound to `tx_hash` (no AAD). Structuring (e.g. 2 × ₹1,99,999) is never detected. | `api/app.py:175`, `aml_module.py:86` | Read |
+## Part A: Must-fix (an examiner can break the demo today)
 
-## Phase 2: API robustness
+These were verified by running the code. Each fix gets a regression test and,
+where it's visual, a new card in the Attack tab ("this attack used to work").
 
-- Validate inputs: positive integer amounts (use paise, not floats), hex
-  formats, distinct share `x` values, and `threshold ≤ total_shares`. Today
-  malformed JSON returns a 500 with a stack trace.
-- `app.run(debug=True)` turns on the Werkzeug debugger, which allows remote
-  code execution if the port is ever exposed. Read debug mode from an env var.
-- Restrict `CORS(app)` to the Vite dev origin.
-- Private keys are sent to the server. Move signing and proof creation into
-  the browser (`@noble/secp256k1`, `@noble/hashes`) so only signatures and
-  proofs travel over the network. This is the biggest realism upgrade.
-- Fix the TOCTOU race in the ledger: `_is_duplicate` and then `_record` are two
-  connections. Do a single `INSERT` and catch `IntegrityError`.
-- Make `/api/wallet/recover` check the recovered key against the wallet's
-  public key and address, so bad shares fail loudly instead of returning a
-  wrong key.
-- Make the API base URL configurable via `import.meta.env.VITE_API_URL`.
+| # | Fix | Why it matters for the demo |
+|---|-----|-----------------------------|
+| A1 | Check `sender == sha256(pubkey)[:20]` in the ledger | Today anyone can spend from any address with their own key |
+| A2 | Run Schnorr on secp256k1 with the wallet key, and put the tx hash in the challenge | The ZKP currently proves nothing; one proof is valid for any tx |
+| A3 | `random` → `secrets` (Shamir, Schnorr) | One-line fix; avoids an obvious viva question |
+| A4 | ECDSA with SHA-256 + RFC 6979 deterministic signing | Library silently defaults to SHA-1 |
+| A5 | Account balances + positive integer amounts (paise) + a demo "mint/faucet" | Can send money you don't have, or negative amounts. **Offline payments also need this** (you load offline funds *from* a balance) |
+| A6 | Salted commitment instead of plain `sha256(tx)` on the ledger | Plain hash is brute-forceable by an insider |
+| A7 | Tests use a temp DB; stop committing `rbi_ledger.db` | Running tests currently wipes the committed ledger |
 
-## Phase 3: Ledger integrity
+## Part B: Novelty: offline payments
 
-- Hash-chain the ledger: each row stores `prev_hash` and
-  `entry_hash = H(prev_hash ‖ tx_commitment ‖ ts)`. Add a "verify chain"
-  endpoint, a Ledger-tab button, and a "tamper with DB" attack demo.
-- Optionally add a periodic Merkle root ("block") over entries.
-- Add per-sender nonces for real replay protection that doesn't rely on
-  timestamps.
+### The story for the audience
 
-## Phase 4: Engineering hygiene
+> Rural India has patchy connectivity. Alice (no signal) pays Bob (no signal)
+> ₹200 by showing a QR code. Bob's phone verifies the payment **instantly and
+> fully offline**. Later, when either syncs, the ledger settles it.
+> And if Alice tries to spend the same money twice while offline,
+> the maths itself **reveals her identity**: spend once and you stay anonymous,
+> spend twice and you unmask yourself.
 
-- Stop committing `ledger/rbi_ledger.db`. Running the tests currently
-  **deletes and rewrites the committed ledger** (`tests/attack_simulations.py:96`).
-  Tests should use a temporary DB.
-- Turn the folders into a package (`erupee/…`) and remove the `sys.path.append`
-  hacks.
-- Convert the test suite to `pytest`, add tests for every Phase 1 fix
-  (regression tests for each exploit above), and add tests for the API with
-  Flask's test client.
-- Pin `requirements.txt` versions and add `pytest` and `ruff`.
-- Add a root `README.md` covering architecture, setup (venv + `npm i`), how to
-  run, threat model, and the scope of each demo simplification. The frontend
-  README is still the Vite template.
-- Add CI with GitHub Actions: pytest, ruff, `npm run lint`, `npm run build`.
-- Delete the stale `ui-polish` remote branch (identical to `main`).
+### How it works
 
-## Phase 5: Feature ideas (optional, presentation value)
+```
+ONLINE (load)            OFFLINE (pay, no network)          ONLINE (sync)
+─────────────            ─────────────────────────          ─────────────
+Alice: "load ₹500"       Alice ──QR──▶ Bob                  Bob uploads token
+RBI debits balance,      token + transfer signed by         Ledger: serial seen
+issues signed tokens     Alice to Bob's pubkey +            before? ─ no → credit Bob
+(serial, value, expiry,  "spend point" f(c)                 ─ yes → double-spend:
+ ID·G, a·G)              Bob verifies locally:              2 points → solve for ID
+                          • RBI signature on token           → flag Alice, show proof
+                          • ownership-chain signatures
+                          • expiry and offline caps
+                          • f(c)·G == ID·G + c·a·G
+```
 
-- Offline payments, a key e-Rupee pilot feature: device-signed IOUs synced later.
-- Programmable money, such as expiring or purpose-bound tokens (e.g. subsidy
-  only spendable at fertiliser merchants).
-- Threshold regulator key: split the AML key 3-of-5 across officials with the
-  existing Shamir module, so decryption needs a quorum (replaces the
-  `GET /regulator-key` endpoint).
-- Range proofs or Bulletproofs to hide amounts while proving `amount > 0` and
-  `≤ balance`.
-- A transaction history view per wallet (client-side only, preserving ledger
-  privacy).
+1. **Load (online).** The ledger moves value from Alice's online balance into
+   RBI-signed offline tokens (fixed denominations, unique serial, expiry). Each
+   token embeds `ID·G` and `a·G`, which commit to a secret line
+   `f(x) = ID + a·x` known only to Alice's wallet. ID maps to Alice's identity
+   in an RBI escrow table.
+2. **Pay (offline).** Alice signs a transfer of the token to Bob's public key.
+   The challenge is `c = H(token ‖ Bob ‖ time)`, and she reveals one point
+   `f(c)`. One point on a line reveals nothing about `ID`, so Alice stays private.
+   The payload is shown as a QR code.
+3. **Verify (offline).** Bob's device checks the RBI signature, the chain of
+   transfer signatures, expiry and caps, and that the revealed point is on the
+   committed line via `f(c)·G == ID·G + c·(a·G)`. No network needed.
+4. **Sync (online).** Bob (or Alice) uploads. A new serial gets settled to Bob.
+   A serial seen twice means two different points on Alice's line, so
+   interpolation recovers `ID` and the ledger names the double spender, with
+   her own signatures as non-repudiable evidence.
+   *This reuses the project's existing Shamir/Lagrange code as a 2-of-N
+   threshold, which ties the novelty back to the core design.*
+5. **Risk limits.** Per-payment cap, offline-purse cap, token expiry (must sync
+   within N days), max hops before sync. All configurable.
+
+What we say honestly on stage: offline double-spending can't be *prevented*
+without trusted hardware, only *deterred and detected*. Real systems combine
+caps, secure elements and detection. We simulate the secure element as a
+monotonic counter in the wallet.
+
+### Implementation implications
+
+- **Crypto moves into the browser** (`@noble/secp256k1`, `@noble/hashes`),
+  because offline verification can't call the server. This also fixes the
+  "private keys are sent to the server" demo compromise.
+- Backend: `offline/` module (issue tokens, settle, detect double spend,
+  recover ID), with endpoints `POST /api/offline/load` and
+  `POST /api/offline/sync`.
+- Frontend: a new **Offline** tab with two phone mock-ups side by side, each
+  with an airplane-mode toggle (blocks API calls), a real QR code passed between
+  them (and optional webcam scan for a two-laptop demo), a sync button, and a
+  "double-spend while offline" attack that ends with the ledger revealing
+  "Double spender: Wallet A (Alice)".
+- Tests: offline verify, tampered token, expired token, over-cap, and
+  double-spend identity recovery.
+
+## Part C: Demo polish
+
+- **Ledger hash chain** + "verify chain" button + a "tamper with the DB" attack
+  that turns the chain red. Very visual.
+- **Persist wallets in localStorage**, plus a "Reset demo" button and a seed
+  script (Alice, Bob, Carol with balances), so a page refresh mid-presentation
+  doesn't lose everything.
+- **Regulator key as a 3-of-5 quorum of officials** using the Shamir module.
+  It replaces the `GET /regulator-key` endpoint and visibly shows "no single
+  official can decrypt".
+- **Structuring detection**: flag several payments just under ₹2,00,000 from
+  one sender within a time window.
+- **One-command start** (`./run.sh` or `make dev`) and a root `README.md` with
+  an architecture diagram, setup steps, threat model and a "demo
+  simplifications" section.
+- Light hygiene only: pytest, pinned `requirements.txt`, `debug` from an env
+  var, CORS limited to the dev origin, basic input validation.
+
+## Suggested order
+
+1. Part A (foundation, and offline depends on A2, A4 and A5)
+2. Part B (offline payments)
+3. Part C (polish, README last so it describes the final state)
