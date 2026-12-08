@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { api } from "../api";
+import { buildSubmission, createTransaction } from "../crypto/wallet";
 import Pipeline from "./Pipeline";
 import { Hash, Icon, PageHeader, Spinner, formatINR, useToast } from "./ui";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const AML_THRESHOLD = 200000;
 
-export default function SendTab({ wallets, onDisclosureCreated }) {
+export default function SendTab({ wallets, onDisclosureCreated, onBalancesChanged }) {
   const [senderAddr, setSenderAddr] = useState("");
   const [receiverAddr, setReceiverAddr] = useState("");
   const [amount, setAmount] = useState("500");
@@ -25,21 +26,19 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
     setPipeline({ sign: "active" });
 
     try {
+      // Signing and proving happen right here in the browser: the private
+      // key is never sent anywhere. Only the nonce is fetched first.
+      const { status: infoStatus, data: info } = await api.getWallet(sender.address);
+      if (infoStatus !== 200) throw new Error("unknown wallet");
+      const tx = createTransaction(sender.address, receiverAddr, Number(amount), info.next_nonce);
       await sleep(500);
       setPipeline({ sign: "done", prove: "active" });
 
+      const body = buildSubmission(tx, sender.private_key, sender.public_key);
       await sleep(500);
       setPipeline({ sign: "done", prove: "done", verify: "active" });
 
-      const { data } = await api.sendTransaction({
-        sender_private_key: sender.private_key,
-        sender_public_key: sender.public_key,
-        sender_zkp_secret: sender.zkp_secret,
-        sender_zkp_public: sender.zkp_public,
-        sender_address: sender.address,
-        receiver_address: receiverAddr,
-        amount: Number(amount),
-      });
+      const { data } = await api.submitTransaction(body);
 
       await sleep(400);
 
@@ -62,9 +61,10 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
         toast("Transaction rejected by the ledger", "error");
       }
 
-      if (data.accepted && data.requires_disclosure && data.tx_hash) {
-        onDisclosureCreated(data.tx_hash);
+      if (data.accepted && data.requires_disclosure && data.commitment) {
+        onDisclosureCreated(data.commitment);
       }
+      if (data.accepted) onBalancesChanged();
     } catch {
       setPipeline({ sign: "failed" });
       setResult({ accepted: false, reason: "Could not reach the backend server." });
@@ -84,8 +84,9 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
         title="Send e-Rupees"
         lede="Every transfer is signed, proven and verified before the ledger records anything."
       >
-        Watch the pipeline below: signature (who sent it), zero-knowledge proof
-        (ownership without revealing the secret), then the ledger's checks.
+        Watch the pipeline below: this browser signs the payment and builds the
+        zero-knowledge proof, then the ledger runs its checks. Only the signature
+        and proof travel over the network, never the private key.
       </PageHeader>
 
       <div className="card">
@@ -94,7 +95,7 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
           {amount && (
             <span className={`tag ${willFlag ? "flagged" : "private"}`}>
               <Icon name={willFlag ? "lock" : "shield"} size={12} />
-              {willFlag ? "Will trigger AML disclosure" : "Will stay private"}
+              {willFlag ? "Will trigger AML disclosure" : "Private if under the 24h limit"}
             </span>
           )}
         </div>
@@ -106,7 +107,7 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
               <option value="">Select sender…</option>
               {wallets.map((w) => (
                 <option key={w.address} value={w.address}>
-                  {w.label} ({w.address.slice(0, 8)}…)
+                  {w.label} · ₹{formatINR(w.balance)}
                 </option>
               ))}
             </select>
@@ -149,7 +150,8 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
         <p className="hint">
           <Icon name="info" size={14} />
           Amounts of ₹2,00,000 or more are sealed into an encrypted disclosure package
-          (see the Compliance tab) instead of staying fully private.
+          (see the Compliance tab) instead of staying fully private. So are smaller payments
+          once a wallet's 24-hour total passes ₹2,00,000, which stops splitting a big payment up.
         </p>
 
         <Pipeline status={pipeline} />
@@ -172,10 +174,17 @@ export default function SendTab({ wallets, onDisclosureCreated }) {
                 )}
               </span>
               {result.reason}
-              {result.requires_disclosure && result.tx_hash && (
+              {result.disclosure_reason === "structuring" && (
                 <div style={{ marginTop: 8 }}>
-                  Disclosure package for <Hash value={result.tx_hash} /> is ready in the
-                  Compliance tab.
+                  <strong>Split payments detected:</strong> this wallet has now sent ₹
+                  {formatINR(result.window_total)} in 24 hours, over the ₹2,00,000 limit, so this
+                  payment was sealed for the regulator even though it is small on its own.
+                </div>
+              )}
+              {result.requires_disclosure && result.commitment && (
+                <div style={{ marginTop: 8 }}>
+                  Disclosure package for ledger entry <Hash value={result.commitment} /> is
+                  ready in the Compliance tab.
                 </div>
               )}
             </div>

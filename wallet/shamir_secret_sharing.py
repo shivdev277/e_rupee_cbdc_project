@@ -41,7 +41,7 @@ All arithmetic is done modulo a large prime number, which keeps the
 numbers bounded and the scheme cryptographically sound.
 """
 
-import random
+import secrets
 
 # A large prime number (bigger than any private key we will split).
 # This defines the finite field we do arithmetic in.
@@ -76,8 +76,11 @@ def split_secret(secret_int, threshold, total_shares, prime=_PRIME):
         raise ValueError("Threshold cannot be greater than total shares.")
 
     # Coefficient[0] is the secret itself. The rest are random.
+    # `secrets` is a cryptographically secure RNG. Python's `random` module
+    # (Mersenne Twister) is predictable from its outputs, which would let an
+    # attacker who sees some shares predict the coefficients.
     coefficients = [secret_int] + [
-        random.randrange(0, prime) for _ in range(threshold - 1)
+        secrets.randbelow(prime) for _ in range(threshold - 1)
     ]
 
     shares = []
@@ -171,13 +174,13 @@ if __name__ == "__main__":
 
     print(f"\nSplit into {TOTAL_SHARES} shares (need any {THRESHOLD} to recover):")
     labels = ["Phone", "Bank", "Trusted Contact", "RBI Recovery Service", "Backup Location"]
-    for label, (x, y) in zip(labels, shares):
+    for label, (x, y) in zip(labels, shares, strict=False):
         print(f"  Share for [{label}] -> x={x}, y={y}")
 
     # 4. Simulate LOSING the phone AND the trusted contact's share
     #    (i.e., we lost 2 of 5 shares -- can we still recover with the
     #    remaining 3? YES, because threshold = 3)
-    print(f"\nSimulating device loss: phone and trusted-contact shares are LOST.")
+    print("\nSimulating device loss: phone and trusted-contact shares are LOST.")
     surviving_shares = [shares[1], shares[3], shares[4]]  # Bank, RBI, Backup
     print("Attempting recovery using: Bank, RBI Recovery Service, Backup Location")
 

@@ -40,8 +40,14 @@ This means:
 """
 
 import json
+import os
+import sys
+
 from Crypto.Cipher import AES
 from Crypto.Random import get_random_bytes
+
+sys.path.append(os.path.join(os.path.dirname(__file__), "..", "wallet"))
+from shamir_secret_sharing import split_secret, reconstruct_secret  # noqa: E402  (Step 3)
 
 # Any transaction at or above this amount requires a disclosure package.
 # (Chosen arbitrarily for demo purposes -- a real threshold would be set
@@ -59,12 +65,69 @@ def generate_regulator_key():
     return get_random_bytes(32)  # 32 bytes = 256-bit AES key
 
 
+# ----------------------------------------------------------------------
+# NO SINGLE OFFICIAL CAN DECRYPT: the regulator key is split 3-of-5
+# (Step 3's Shamir module again). Any 3 officials together rebuild it;
+# 2 or fewer get a wrong key and decryption fails. This is enforced by the
+# maths, not by a rule someone could switch off.
+# ----------------------------------------------------------------------
+OFFICIALS = (
+    "FIU-IND officer",
+    "RBI compliance head",
+    "Court registrar",
+    "Independent auditor",
+    "Data protection officer",
+)
+QUORUM = 3
+TOTAL_OFFICIALS = len(OFFICIALS)
+
+
+def split_regulator_key(regulator_key, threshold=QUORUM, total=TOTAL_OFFICIALS):
+    """Returns [(x, y), ...]: one share per official."""
+    return split_secret(int.from_bytes(regulator_key, "big"), threshold, total)
+
+
+def reconstruct_regulator_key(shares):
+    """
+    Rebuilds the key from officials' shares. With too few (or forged)
+    shares the interpolation silently yields a DIFFERENT number -- usually
+    too big to even be an AES key, otherwise a wrong key that AES-GCM
+    rejects. Raises ValueError when it can't be a key at all.
+    """
+    value = reconstruct_secret(shares)
+    if value >= 2 ** 256:
+        raise ValueError("shares do not rebuild a valid key")
+    return value.to_bytes(32, "big")
+
+
 def requires_disclosure(amount, threshold=DISCLOSURE_THRESHOLD):
     """
     Simple rule matching RBI's stated design goal: small transactions
     stay anonymous, large transactions must be traceable.
     """
     return amount >= threshold
+
+
+# ----------------------------------------------------------------------
+# STRUCTURING ("smurfing"): splitting one large payment into several just
+# under the threshold, e.g. 2 x Rs 1,50,000 instead of 1 x Rs 3,00,000.
+# The bank tier, which knows its own customers, keeps a rolling total per
+# sender; once that total reaches the threshold, further payments are
+# sealed for the regulator too.
+# ----------------------------------------------------------------------
+STRUCTURING_WINDOW_SECONDS = 24 * 3600
+
+
+def disclosure_reason(amount, window_total, threshold=DISCLOSURE_THRESHOLD):
+    """
+    Returns "large", "structuring" or None.
+    window_total = the sender's payments in the window, INCLUDING this one.
+    """
+    if requires_disclosure(amount, threshold):
+        return "large"
+    if window_total >= threshold:
+        return "structuring"
+    return None
 
 
 def create_disclosure_package(transaction, regulator_key):
@@ -138,7 +201,7 @@ if __name__ == "__main__":
     regulator_key = generate_regulator_key()
 
     # --- Case 1: a normal, everyday small transaction ---
-    small_tx = create_transaction(alice_address, bob_address, amount=1500)
+    small_tx = create_transaction(alice_address, bob_address, amount=1500, nonce=0)
     print(f"\n[TRANSACTION 1] Amount: Rs {small_tx['amount']}")
     if requires_disclosure(small_tx["amount"]):
         print("This transaction REQUIRES disclosure (unexpected for a small amount!)")
@@ -147,12 +210,12 @@ if __name__ == "__main__":
         print("(Exactly like Steps 5-6: only a hash goes on the ledger.)")
 
     # --- Case 2: a large transaction that crosses the AML threshold ---
-    large_tx = create_transaction(alice_address, bob_address, amount=350000)
+    large_tx = create_transaction(alice_address, bob_address, amount=350000, nonce=1)
     print(f"\n[TRANSACTION 2] Amount: Rs {large_tx['amount']}")
     if requires_disclosure(large_tx["amount"]):
         print(f"At/above threshold of Rs {DISCLOSURE_THRESHOLD} -> disclosure package created.")
         package = create_disclosure_package(large_tx, regulator_key)
-        print(f"Encrypted package (unreadable without regulator key):")
+        print("Encrypted package (unreadable without regulator key):")
         print(f"  nonce:      {package['nonce']}")
         print(f"  ciphertext: {package['ciphertext'][:48]}...")
         print(f"  tag:        {package['tag']}")
@@ -160,18 +223,18 @@ if __name__ == "__main__":
         print("Below threshold (unexpected for a large amount!)")
 
     # --- Attempt 1: WRONG key tries to decrypt (unauthorised access attempt) ---
-    print(f"\n--- Simulating an unauthorised party trying to read the package ---")
+    print("\n--- Simulating an unauthorised party trying to read the package ---")
     wrong_key = generate_regulator_key()
     try:
         decrypt_disclosure_package(package, wrong_key)
         print("Result: DECRYPTED (this would be a serious security failure!)")
-    except (ValueError, KeyError) as e:
+    except (ValueError, KeyError):
         print("Result: DECRYPTION FAILED -- unauthorised access correctly blocked.")
 
     # --- Attempt 2: CORRECT regulator key decrypts it (legal investigation) ---
-    print(f"\n--- Simulating an authorised regulator with the correct key ---")
+    print("\n--- Simulating an authorised regulator with the correct key ---")
     recovered = decrypt_disclosure_package(package, regulator_key)
-    print(f"Result: DECRYPTED successfully.")
+    print("Result: DECRYPTED successfully.")
     print(f"Recovered transaction: {json.dumps(recovered, indent=2)}")
 
     print("\n" + "=" * 60)
@@ -179,5 +242,5 @@ if __name__ == "__main__":
     print("=" * 60)
     print("Small transaction stayed private:      PASSED")
     print("Large transaction flagged correctly:   PASSED")
-    print(f"Unauthorised decryption blocked:       PASSED")
+    print("Unauthorised decryption blocked:       PASSED")
     print(f"Authorised decryption succeeded:       {'PASSED' if recovered['amount'] == 350000 else 'FAILED'}")

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { api } from "../api";
-import { Hash, Icon, PageHeader, Spinner, useToast } from "./ui";
+import { reconstructSecret, splitSecret } from "../crypto/shamir";
+import { Hash, Icon, PageHeader, useToast } from "./ui";
 
 const CUSTODIANS = ["Phone", "Bank", "Trusted Contact", "RBI Recovery Service", "Backup Location"];
 const THRESHOLD = 3;
@@ -10,25 +10,18 @@ export default function RecoveryTab({ wallets }) {
   const [shares, setShares] = useState([]);
   const [kept, setKept] = useState([]);
   const [recovered, setRecovered] = useState(null);
-  const [busy, setBusy] = useState(null); // "split" | "recover" | null
   const toast = useToast();
 
   const wallet = wallets.find((w) => w.address === walletAddr);
 
-  async function handleSplit() {
+  // Splitting happens on the device: the key never leaves this browser.
+  function handleSplit() {
     if (!wallet) return;
-    setBusy("split");
     setRecovered(null);
-    try {
-      const { data } = await api.splitWallet(wallet.private_key, 3, 5);
-      setShares(data.shares);
-      setKept(data.shares.map((_, i) => i)); // start with all kept
-      toast("Key split into 5 shares", "success");
-    } catch {
-      toast("Backend unreachable", "error");
-    } finally {
-      setBusy(null);
-    }
+    const parts = splitSecret(wallet.private_key, THRESHOLD, CUSTODIANS.length);
+    setShares(parts);
+    setKept(parts.map((_, i) => i)); // start with all kept
+    toast("Key split into 5 shares on this device", "success");
   }
 
   function toggleShare(i) {
@@ -36,23 +29,16 @@ export default function RecoveryTab({ wallets }) {
     setKept((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]));
   }
 
-  async function handleRecover() {
+  function handleRecover() {
     if (kept.length < THRESHOLD) return;
-    setBusy("recover");
-    try {
-      const chosen = kept.slice(0, 3).map((i) => shares[i]);
-      const { data } = await api.recoverWallet(chosen);
-      const matches = data.private_key === wallet.private_key;
-      setRecovered({ key: data.private_key, matches });
-      toast(
-        matches ? "Wallet recovered - key matches exactly" : "Recovered key does not match",
-        matches ? "success" : "error"
-      );
-    } catch {
-      toast("Backend unreachable", "error");
-    } finally {
-      setBusy(null);
-    }
+    const chosen = kept.slice(0, THRESHOLD).map((i) => shares[i]);
+    const key = reconstructSecret(chosen);
+    const matches = key === wallet.private_key;
+    setRecovered({ key, matches });
+    toast(
+      matches ? "Wallet recovered - key matches exactly" : "Recovered key does not match",
+      matches ? "success" : "error"
+    );
   }
 
   const lostCount = shares.length - kept.length;
@@ -66,8 +52,8 @@ export default function RecoveryTab({ wallets }) {
         title="Key Recovery"
         lede="Lose any 2 of these 5 key shares and your wallet still recovers."
       >
-        The private key is split with Shamir's Secret Sharing (3-of-5). Any 3
-        shares rebuild it exactly; 2 or fewer reveal nothing about it.
+        The private key is split on this device with Shamir's Secret Sharing
+        (3-of-5). Any 3 shares rebuild it exactly; 2 or fewer reveal nothing about it.
       </PageHeader>
 
       <div className="card">
@@ -97,9 +83,9 @@ export default function RecoveryTab({ wallets }) {
               ))}
             </select>
           </div>
-          <button className="btn gold" onClick={handleSplit} disabled={!wallet || !!busy}>
-            {busy === "split" ? <Spinner /> : <Icon name="key" size={16} />}
-            {busy === "split" ? "Splitting…" : "Split into 5 shares"}
+          <button className="btn gold" onClick={handleSplit} disabled={!wallet}>
+            <Icon name="key" size={16} />
+            Split into 5 shares
           </button>
         </div>
 
@@ -168,13 +154,9 @@ export default function RecoveryTab({ wallets }) {
               </span>
             </div>
 
-            <button className="btn gold" onClick={handleRecover} disabled={!enough || !!busy}>
-              {busy === "recover" ? <Spinner /> : <Icon name="unlock" size={16} />}
-              {busy === "recover"
-                ? "Rebuilding key…"
-                : enough
-                  ? `Recover wallet from ${THRESHOLD} shares`
-                  : `Need ${THRESHOLD} shares to recover`}
+            <button className="btn gold" onClick={handleRecover} disabled={!enough}>
+              <Icon name="unlock" size={16} />
+              {enough ? `Recover wallet from ${THRESHOLD} shares` : `Need ${THRESHOLD} shares to recover`}
             </button>
 
             {recovered && (

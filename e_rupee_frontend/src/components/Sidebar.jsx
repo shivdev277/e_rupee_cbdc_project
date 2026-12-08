@@ -1,9 +1,11 @@
+import { API_LABEL } from "../api";
 import { Icon } from "./ui";
 
 const TABS = [
   { id: "wallet", label: "Wallet", icon: "wallet" },
   { id: "send", label: "Send", icon: "send" },
   { id: "attack", label: "Attack Demo", icon: "shield" },
+  { id: "offline", label: "Offline Pay", icon: "plane" },
   { id: "ledger", label: "Ledger", icon: "ledger" },
   { id: "recovery", label: "Recovery", icon: "key" },
   { id: "compliance", label: "Compliance", icon: "scale" },
@@ -40,7 +42,7 @@ export default function Sidebar({ activeTab, onChange, walletCount = 0 }) {
         </div>
         <div className="foot-row">
           <span>API</span>
-          <span>127.0.0.1:5000</span>
+          <span>{API_LABEL}</span>
         </div>
       </div>
     </aside>
